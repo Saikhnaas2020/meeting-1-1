@@ -9,7 +9,8 @@
     "db:setup": "tsx scripts/setup-db.ts",
     "db:reset": "tsx scripts/setup-db.ts --reset",
     "test": "tsx scripts/test-permissions.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "users:import": "tsx scripts/import-users.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
