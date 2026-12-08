@@ -90,6 +90,7 @@ export function StartConversation({
   const [date, setDate] = useState(days[1].value)
   const [time, setTime] = useState("")
   const [mode, setMode] = useState<MeetingMode>("Биечлэн")
+  const [offRecord, setOffRecord] = useState(false)
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [done, setDone] = useState(false)
@@ -135,6 +136,7 @@ export function StartConversation({
         time,
         mode,
         requestKey,
+        offRecord,
       })
       onCreated(meeting)
       setDone(true)
@@ -321,6 +323,13 @@ export function StartConversation({
                       </button>
                     ))}
                   </div>
+                  <label className="off-record-check">
+                    <input type="checkbox" checked={offRecord} onChange={(e) => setOffRecord(e.target.checked)} />
+                    <span>
+                      <strong>Off the record</strong>
+                      <small>Тэмдэглэл, хураангуй, тохиролцоо хадгалагдахгүй. Санал ажиллахгүй.</small>
+                    </span>
+                  </label>
                   <div className="start-summary">
                     <Avatar initials={person?.initials ?? "?"} size="md" />
                     <div>
@@ -720,20 +729,25 @@ export function TeamPage({ onStart }: { onStart: (r: StartRequest) => void }) {
 
 // ---------- HR: department + individual insights ----------
 
+type DeptHidden = { department: string; people: number; hidden: true }
 type DeptInsight = {
   department: string
   people: number
+  hidden: false
   meetings: number
   completed90: number
   coverage90: number
   actionsOpen: number
   actionsDone: number
   actionsOverdue: number
-  pulse: { responses: number; hidden: boolean; avgRating: number | null; clearNextStepPct: number | null }
+  pulse: { responses: number; hidden: boolean; avgRating: number | null; heardAvg: number | null; gap: number | null; gapPairs: number }
   byType: { type: MeetingType; label: string; count: number }[]
   topTopics: string[]
   summary: { lines: string[]; recommendations: string[] }
 }
+type Insights = { departments: (DeptInsight | DeptHidden)[]; minReporting: number; trend: { month: string; avg: number; n: number }[] }
+type Src = { date: string; label: string; channel: "manager" | "hr" }
+const srcText = (list: Src[]) => list.map((x) => `${formatDate(x.date).split(",")[0]} (${x.label})`).join(", ")
 
 type PersonInsight = {
   person: { id: string; name: string; initials: string; department: string | null; jobTitle: string | null; managerName: string | null }
@@ -745,12 +759,15 @@ type PersonInsight = {
   byType: { type: MeetingType; label: string; count: number }[]
   topTopics: string[]
   actions: { open: number; done: number; overdue: number }
-  signals: { level: "ok" | "warn"; text: string }[]
+  signals: { level: "ok" | "warn"; text: string; sources: Src[] }[]
+  observations: { text: string; sources: Src[] }[]
   suggested: { type: MeetingType; label: string }[]
+  sources: Src[]
+  review: { reviewedAt: string; comment: string | null } | null
 }
 
-export function InsightsPage({ onStart }: { onStart: (r: StartRequest) => void }) {
-  const [tab, setTab] = useState<"dept" | "people">("dept")
+export function InsightsPage({ onStart, audit }: { onStart: (r: StartRequest) => void; audit?: React.ReactNode }) {
+  const [tab, setTab] = useState<"dept" | "people" | "audit">("dept")
   return (
     <div className="content page-enter">
       <section className="page-title">
@@ -767,8 +784,13 @@ export function InsightsPage({ onStart }: { onStart: (r: StartRequest) => void }
         <button role="tab" aria-selected={tab === "people"} className={tab === "people" ? "active" : ""} onClick={() => setTab("people")}>
           Хувь хүнээр
         </button>
+        {audit && (
+          <button role="tab" aria-selected={tab === "audit"} className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>
+            Audit log
+          </button>
+        )}
       </div>
-      {tab === "dept" ? <DepartmentInsights /> : <PeopleInsights onStart={onStart} />}
+      {tab === "dept" ? <DepartmentInsights /> : tab === "people" ? <PeopleInsights onStart={onStart} /> : audit}
       <p className="recipient-privacy">
         <Lock size={14} /> Дүгнэлт зөвхөн уулзалтын төрөл, төлөв, сэдэв, тохиролцооны тоонд тулгуурлана. Хувийн тэмдэглэл,
         үнэлгээний сэтгэгдэл ашиглагдахгүй.
@@ -778,10 +800,10 @@ export function InsightsPage({ onStart }: { onStart: (r: StartRequest) => void }
 }
 
 function DepartmentInsights() {
-  const [data, setData] = useState<{ departments: DeptInsight[]; minReporting: number } | null>(null)
+  const [data, setData] = useState<Insights | null>(null)
   const [error, setError] = useState("")
   useEffect(() => {
-    api<{ insights: { departments: DeptInsight[]; minReporting: number } }>("/api/insights")
+    api<{ insights: Insights }>("/api/insights")
       .then((d) => setData(d.insights))
       .catch((e: Error) => setError(e.message))
   }, [])
@@ -794,7 +816,35 @@ function DepartmentInsights() {
     )
   return (
     <div className="insight-list">
-      {data.departments.map((d) => (
+      {data.trend.length > 0 && (
+        <article className="insight-card">
+          <div className="insight-head">
+            <h3>Pulse-ийн хандлага</h3>
+            <span>Сар бүр, {data.minReporting}+ хариулттай сар</span>
+          </div>
+          <div className="trend-bars">
+            {data.trend.map((t) => (
+              <div key={t.month} className="trend-bar">
+                <span style={{ height: `${(t.avg / 5) * 100}%` }} />
+                <strong>{t.avg}</strong>
+                <small>{t.month.slice(5)}-р сар</small>
+              </div>
+            ))}
+          </div>
+        </article>
+      )}
+      {data.departments.map((d) =>
+        d.hidden ? (
+          <article key={d.department} className="insight-card hidden-dept">
+            <div className="insight-head">
+              <h3>{d.department}</h3>
+              <span>{d.people} ажилтан</span>
+            </div>
+            <p className="muted-line">
+              <Lock size={15} /> {data.minReporting}-аас цөөн хүнтэй тул хувь хүнийг танихаас сэргийлж нэгтгэсэн дүнг харуулахгүй.
+            </p>
+          </article>
+        ) : (
         <article key={d.department} className="insight-card">
           <div className="insight-head">
             <h3>{d.department}</h3>
@@ -821,6 +871,18 @@ function DepartmentInsights() {
               <strong>{d.pulse.avgRating ?? "—"}</strong>
               <small>{d.pulse.hidden ? `${data.minReporting}+ хариулт хэрэгтэй` : `${d.pulse.responses} хариулт`}</small>
             </div>
+            <div>
+              <span>"Сонсогдсон" мэдрэмж</span>
+              <strong>{d.pulse.heardAvg ?? "—"}</strong>
+              <small>Ажилтны үнэлгээ (1–5)</small>
+            </div>
+            <div>
+              <span>Менежер − ажилтны зөрүү</span>
+              <strong className={d.pulse.gap !== null && Math.abs(d.pulse.gap) >= 1 ? "warn" : ""}>
+                {d.pulse.gap === null ? "—" : `${d.pulse.gap > 0 ? "+" : ""}${d.pulse.gap}`}
+              </strong>
+              <small>{d.pulse.gap === null ? `${data.minReporting}+ хос үнэлгээ хэрэгтэй` : `${d.pulse.gapPairs} уулзалт`}</small>
+            </div>
           </div>
           <div className="insight-summary">
             {d.summary.lines.map((l) => (
@@ -837,7 +899,8 @@ function DepartmentInsights() {
             </ul>
           )}
         </article>
-      ))}
+        ),
+      )}
     </div>
   )
 }
@@ -940,6 +1003,28 @@ function PeopleInsights({ onStart }: { onStart: (r: StartRequest) => void }) {
                 {insight.actions.overdue > 0 && <small className="warn">{insight.actions.overdue} хэтэрсэн</small>}
               </div>
             </div>
+            {insight.review ? (
+              <div className="detail-note">
+                <small>АЖИЛТАН УРЬДЧИЛАН ХАРСАН · {formatDate(String(insight.review.reviewedAt).slice(0, 10))}</small>
+                {insight.review.comment ? <p>“{insight.review.comment}”</p> : <p>Тайлбар нэмээгүй.</p>}
+              </div>
+            ) : (
+              <p className="muted-line">
+                <Lock size={15} /> Ажилтан өөрийн дүгнэлтийг хараахан хараагүй байна.
+              </p>
+            )}
+            {insight.observations.length > 0 && (
+              <ul className="signal-list">
+                {insight.observations.map((o) => (
+                  <li key={o.text} className="neutral">
+                    <span>
+                      {o.text}
+                      <small className="source-line">Эх сурвалж: {srcText(o.sources)}</small>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
             <ul className="signal-list">
               {insight.signals.map((s) => (
                 <li key={s.text} className={s.level}>
@@ -955,6 +1040,9 @@ function PeopleInsights({ onStart }: { onStart: (r: StartRequest) => void }) {
                   </span>
                 ))}
               </div>
+            )}
+            {insight.sources.length > 0 && (
+              <p className="muted-small">Эх сурвалж уулзалтууд: {srcText(insight.sources)}</p>
             )}
             {insight.topTopics.length > 0 && (
               <p className="muted-line">Өөрөө санаачилсан сэдэв: {insight.topTopics.join(", ")}</p>

@@ -1,13 +1,15 @@
 import { requireUser } from "@/lib/auth"
 import { handle, readJson } from "@/lib/http"
-import { getMeeting, updateMeetingStatus } from "@/lib/meetings"
+import { getMeeting, logView, updateMeetingStatus } from "@/lib/meetings"
 
 type Ctx = { params: Promise<{ id: string }> }
 
 export async function GET(_request: Request, { params }: Ctx) {
   return handle(async () => {
     const user = await requireUser()
-    return { meeting: await getMeeting(user, (await params).id) }
+    const meeting = await getMeeting(user, (await params).id)
+    await logView(user, "meeting", meeting.id)
+    return { meeting }
   })
 }
 

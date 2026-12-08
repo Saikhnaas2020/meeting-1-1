@@ -167,6 +167,7 @@ function formatDue(date: string | null) {
 const MEETING_SELECT = `
   SELECT m.id, m.requester_id, m.employee_id, m.initiator, m.meeting_type, m.purpose, m.agenda,
          m.recipient_type, m.recipient_id, m.topics, m.note,
+         m.shared_notes, m.summary, m.summary_employee_ok, m.summary_staff_ok, m.off_record,
          to_char(m.meeting_date, 'YYYY-MM-DD') AS date_key,
          m.meeting_time, m.backup_time, m.proposed_time, m.duration_minutes,
          m.mode, m.status, m.created_at,
@@ -190,6 +191,11 @@ const MEETING_SELECT = `
    WHERE ${ACCESS_SQL("$1", "$2")}`
 
 type ListRow = MeetingRow & {
+  shared_notes: string | null
+  summary: string | null
+  summary_employee_ok: boolean
+  summary_staff_ok: boolean
+  off_record: boolean
   meeting_type: MeetingType
   purpose: string | null
   agenda: string[]
@@ -246,6 +252,10 @@ function toDto(row: ListRow, actor: SessionUser): Meeting {
     status: row.status,
     createdAt: new Date(row.created_at).getTime(),
     pulseSubmitted: row.pulse_submitted,
+    sharedNotes: row.shared_notes ?? undefined,
+    summary: row.summary ?? undefined,
+    summaryConfirmed: { employee: row.summary_employee_ok, staff: row.summary_staff_ok },
+    offRecord: row.off_record,
     followUps: row.follow_ups.map((f) => ({
       id: f.id,
       task: f.title,
@@ -287,6 +297,7 @@ const createSchema = z
     backupTime: z.union([timeSchema, z.literal("")]).optional(),
     mode: z.enum(["Биечлэн", "Microsoft Teams"]),
     requestKey: z.uuid({ error: "Хүсэлтийн түлхүүр буруу байна." }),
+    offRecord: z.boolean().optional(),
   })
   .refine((v) => !v.backupTime || v.backupTime !== v.time, {
     error: "Өөр боломжит цаг үндсэн цагаас ялгаатай байх ёстой.",
@@ -309,8 +320,8 @@ export async function createMeeting(actor: SessionUser, input: unknown): Promise
     const inserted = await c.query(
       `INSERT INTO meetings (requester_id, recipient_type, recipient_id, topics, note,
                              meeting_date, meeting_time, backup_time, mode, status, request_key,
-                             employee_id, initiator, meeting_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $1, 'employee', $11)
+                             employee_id, initiator, meeting_type, off_record)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $1, 'employee', $11, $12)
        ON CONFLICT (request_key) DO NOTHING
        RETURNING id`,
       [
@@ -325,6 +336,7 @@ export async function createMeeting(actor: SessionUser, input: unknown): Promise
         data.mode === "Биечлэн" ? "in_person" : "teams",
         data.requestKey,
         typeFromTopics(data.topics),
+        data.offRecord ?? false,
       ],
     )
     if (!inserted.rows[0]) {
@@ -476,6 +488,7 @@ export async function savePrivateNote(actor: SessionUser, meetingId: string, inp
   const id = parse(idSchema, meetingId)
   const { content } = parse(noteSchema, input)
   await assertAccess(actor, id)
+  await assertOnRecord(id)
   await tx(async (c) => {
     if (!content.trim()) {
       await c.query("DELETE FROM private_notes WHERE meeting_id = $1 AND author_id = $2", [id, actor.id])
@@ -515,6 +528,7 @@ export async function createFollowUp(actor: SessionUser, meetingId: string, inpu
     if (!["confirmed", "completed"].includes(m.status)) {
       throw new AppError(409, "Баталгаажсан эсвэл дууссан уулзалтад л ажил нэмнэ.")
     }
+    await assertOnRecord(id)
     if (data.ownerId !== m.employee_id && data.ownerId !== actor.id) {
       throw new AppError(400, "Хариуцагч нь уулзалтын оролцогч байх ёстой.")
     }
@@ -568,7 +582,8 @@ export async function setFollowUpDone(actor: SessionUser, itemId: string, input:
 
 const pulseSchema = z.object({
   rating: z.number().int().min(1, { error: "1–5 оноогоор үнэлнэ үү." }).max(5),
-  nextStep: z.enum(["yes", "partly", "no"], { error: "Дараагийн алхам тодорхой эсэхийг сонгоно уу." }),
+  heard: z.number().int().min(1, { error: "Сонсогдсон эсэхийг 1–5 оноогоор үнэлнэ үү." }).max(5).optional(),
+  nextStep: z.enum(["yes", "partly", "no"]).optional(),
   feedback: z.string().trim().max(500).optional(),
 })
 
@@ -584,9 +599,9 @@ export async function submitPulse(actor: SessionUser, meetingId: string, input: 
     try {
       await c.query("SAVEPOINT pulse")
       await c.query(
-        `INSERT INTO conversation_pulse (meeting_id, respondent_id, rating, next_step, feedback)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [id, actor.id, data.rating, data.nextStep, data.feedback || null],
+        `INSERT INTO conversation_pulse (meeting_id, respondent_id, rating, next_step, feedback, heard)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [id, actor.id, data.rating, data.nextStep ?? null, data.feedback || null, data.heard ?? null],
       )
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
@@ -674,6 +689,7 @@ const inviteSchema = z.object({
   time: timeSchema,
   mode: z.enum(["Биечлэн", "Microsoft Teams"]),
   requestKey: z.uuid({ error: "Хүсэлтийн түлхүүр буруу байна." }),
+  offRecord: z.boolean().optional(),
 })
 
 /** A manager invites a direct report, or HR invites any non-HR colleague. */
@@ -700,8 +716,8 @@ export async function inviteMeeting(actor: SessionUser, input: unknown): Promise
   const meetingId = await tx(async (c) => {
     const inserted = await c.query(
       `INSERT INTO meetings (requester_id, recipient_type, recipient_id, topics, meeting_date, meeting_time,
-                             mode, status, request_key, employee_id, initiator, meeting_type, purpose, agenda)
-       VALUES ($1, $2, $1, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11, $12)
+                             mode, status, request_key, employee_id, initiator, meeting_type, purpose, agenda, off_record)
+       VALUES ($1, $2, $1, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (request_key) DO NOTHING
        RETURNING id`,
       [
@@ -717,6 +733,7 @@ export async function inviteMeeting(actor: SessionUser, input: unknown): Promise
         data.type,
         data.purpose,
         [...new Set(data.agenda)],
+        data.offRecord ?? false,
       ],
     )
     if (!inserted.rows[0]) {
@@ -804,15 +821,165 @@ export async function listPeople(actor: SessionUser): Promise<Person[]> {
   }))
 }
 
+// ---------- off the record ----------
+
+async function assertOnRecord(meetingId: string) {
+  const [row] = await query<{ off_record: boolean }>("SELECT off_record FROM meetings WHERE id = $1", [meetingId])
+  if (row?.off_record) throw new AppError(409, "Off the record уулзалтад юу ч хадгалагдахгүй.")
+}
+
+// ---------- shared notes, agenda, two-key summary ----------
+
+const contentSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("addAgenda"), item: z.string().trim().min(2, { error: "Сэдвээ бичнэ үү." }).max(160) }),
+  z.object({ action: z.literal("offRecord"), on: z.boolean() }),
+  z.object({ action: z.literal("sharedNotes"), content: z.string().max(5000, { error: "Тэмдэглэл 5000 тэмдэгтээс хэтэрсэн байна." }) }),
+  z.object({ action: z.literal("summary"), content: z.string().trim().min(5, { error: "Хураангуйг бичнэ үү." }).max(3000) }),
+  z.object({ action: z.literal("confirmSummary") }),
+])
+
+export async function updateMeetingContent(actor: SessionUser, meetingId: string, input: unknown): Promise<Meeting> {
+  const id = parse(idSchema, meetingId)
+  const data = parse(contentSchema, input)
+  await tx(async (c) => {
+    const m = await lockMeeting(c, actor, id)
+    const employeeSide = isEmployeeSide(actor, m)
+    const staffSide = isStaffSide(actor, m)
+    if (!employeeSide && !staffSide) throw new AppError(403, "Зөвхөн оролцогчид өөрчилнө.")
+    const { rows } = await c.query(
+      "SELECT off_record, agenda, summary, summary_employee_ok, summary_staff_ok FROM meetings WHERE id = $1",
+      [id],
+    )
+    const cur = rows[0] as { off_record: boolean; agenda: string[]; summary: string | null; summary_employee_ok: boolean; summary_staff_ok: boolean }
+    const active = ["pending", "proposed", "confirmed"].includes(m.status)
+    let message: string | null = null
+
+    switch (data.action) {
+      case "addAgenda": {
+        if (!active) throw new AppError(409, "Дууссан уулзалтын agenda-г өөрчлөхгүй.")
+        if (cur.agenda.length >= 10) throw new AppError(409, "Agenda 10 хүртэл зүйлтэй байна.")
+        if (cur.agenda.includes(data.item)) throw new AppError(409, "Энэ сэдэв аль хэдийн байна.")
+        await c.query("UPDATE meetings SET agenda = array_append(agenda, $2), updated_at = now() WHERE id = $1", [id, data.item])
+        message = `${actor.name} agenda-д сэдэв нэмлээ: ${data.item}`
+        break
+      }
+      case "offRecord":
+        if (!active) throw new AppError(409, "Дууссан уулзалтын горимыг өөрчлөхгүй.")
+        await c.query(
+          `UPDATE meetings SET off_record = $2,
+                  shared_notes = CASE WHEN $2 THEN NULL ELSE shared_notes END,
+                  summary = CASE WHEN $2 THEN NULL ELSE summary END,
+                  summary_employee_ok = CASE WHEN $2 THEN false ELSE summary_employee_ok END,
+                  summary_staff_ok = CASE WHEN $2 THEN false ELSE summary_staff_ok END,
+                  updated_at = now()
+            WHERE id = $1`,
+          [id, data.on],
+        )
+        message = data.on ? `${actor.name} уулзалтыг Off the record горимд шилжүүллээ.` : `${actor.name} Off the record горимыг унтраалаа.`
+        break
+      case "sharedNotes":
+        if (cur.off_record) throw new AppError(409, "Off the record уулзалтад юу ч хадгалагдахгүй.")
+        if (m.status === "cancelled") throw new AppError(409, "Цуцлагдсан уулзалт.")
+        await c.query("UPDATE meetings SET shared_notes = NULLIF($2, ''), updated_at = now() WHERE id = $1", [id, data.content.trim()])
+        break
+      case "summary":
+        if (cur.off_record) throw new AppError(409, "Off the record уулзалтад хураангуй хадгалагдахгүй.")
+        if (!["confirmed", "completed"].includes(m.status)) throw new AppError(409, "Уулзалт болсны дараа хураангуй бичнэ.")
+        // Any edit needs both approvals again; the author approves their own version.
+        await c.query(
+          "UPDATE meetings SET summary = $2, summary_employee_ok = $3, summary_staff_ok = $4, updated_at = now() WHERE id = $1",
+          [id, data.content, employeeSide, staffSide],
+        )
+        message = `${actor.name} уулзалтын хураангуйг илгээлээ. Та баталгаажуулна уу.`
+        break
+      case "confirmSummary":
+        if (!cur.summary) throw new AppError(409, "Баталгаажуулах хураангуй алга.")
+        await c.query(
+          `UPDATE meetings SET ${employeeSide ? "summary_employee_ok" : "summary_staff_ok"} = true, updated_at = now() WHERE id = $1`,
+          [id],
+        )
+        message = `${actor.name} уулзалтын хураангуйг баталгаажууллаа.`
+        break
+    }
+    await logActivity(c, actor.id, "meeting", id, data.action)
+    if (message) await notifyOtherSide(c, actor, m, message)
+  })
+  return getMeeting(actor, id)
+}
+
+// ---------- personal growth history (employee-owned, private) ----------
+
+const GROWTH_KINDS = ["tip", "feedback", "recognition", "goal"] as const
+const growthSchema = z.object({
+  kind: z.enum(GROWTH_KINDS, { error: "Төрлөө сонгоно уу." }),
+  content: z.string().trim().min(2, { error: "Агуулгаа бичнэ үү." }).max(600),
+  meetingId: z.union([idSchema, z.literal("")]).optional(),
+})
+
+export async function listGrowth(actor: SessionUser) {
+  return query<{ id: string; kind: string; content: string; meeting_id: string | null; created_at: Date; meeting_date: string | null; meeting_type: MeetingType | null }>(
+    `SELECT g.id, g.kind, g.content, g.meeting_id, g.created_at,
+            to_char(m.meeting_date, 'YYYY-MM-DD') AS meeting_date, m.meeting_type
+       FROM growth_entries g LEFT JOIN meetings m ON m.id = g.meeting_id
+      WHERE g.user_id = $1 ORDER BY g.created_at DESC`,
+    [actor.id],
+  )
+}
+
+export async function addGrowth(actor: SessionUser, input: unknown) {
+  const data = parse(growthSchema, input)
+  if (data.meetingId) {
+    const [m] = await query<{ employee_id: string; off_record: boolean }>("SELECT employee_id, off_record FROM meetings WHERE id = $1", [data.meetingId])
+    if (!m || m.employee_id !== actor.id) throw new AppError(404, "Уулзалт олдсонгүй.")
+    if (m.off_record) throw new AppError(409, "Off the record уулзалтаас юу ч хадгалагдахгүй.")
+  }
+  await query("INSERT INTO growth_entries (user_id, meeting_id, kind, content) VALUES ($1, $2, $3, $4)", [
+    actor.id,
+    data.meetingId || null,
+    data.kind,
+    data.content,
+  ])
+  return listGrowth(actor)
+}
+
+export async function deleteGrowth(actor: SessionUser, entryId: string) {
+  const id = parse(idSchema, entryId)
+  await query("DELETE FROM growth_entries WHERE id = $1 AND user_id = $2", [id, actor.id])
+  return listGrowth(actor)
+}
+
+// ---------- audit log (who viewed what) ----------
+
+export async function logView(actor: SessionUser, entityType: string, entityId: string | null) {
+  await query("INSERT INTO activity_log (actor_id, entity_type, entity_id, action) VALUES ($1, $2, $3, 'view')", [
+    actor.id,
+    entityType,
+    entityId,
+  ]).catch(() => undefined)
+}
+
+export async function listAudit(actor: SessionUser) {
+  if (actor.role !== "hr") throw new AppError(403, "Audit log-ийг зөвхөн HR харна.")
+  return query<{ created_at: Date; actor: string | null; entity_type: string; action: string; subject: string | null }>(
+    `SELECT a.created_at, u.name AS actor, a.entity_type, a.action,
+            CASE a.entity_type
+              WHEN 'person_insight' THEN (SELECT name FROM users WHERE id = a.entity_id)
+              WHEN 'meeting' THEN (SELECT e.name FROM meetings m JOIN users e ON e.id = m.employee_id WHERE m.id = a.entity_id)
+              ELSE NULL END AS subject
+       FROM activity_log a LEFT JOIN users u ON u.id = a.actor_id
+      ORDER BY a.created_at DESC LIMIT 100`,
+  )
+}
+
 // ---------- HR insights: department + individual summaries ----------
 // Built only from metadata: meeting types/status, topics, action-item counts and
-// pulse aggregates (hidden below MIN_REPORTING). Never private notes or pulse comments.
+// pulse aggregates. Never private notes, shared notes or pulse comments.
+// Groups below MIN_REPORTING people/responses are not shown.
 
 type DeptRow = {
   department: string
   people: string
   meetings: string
-  completed: string
   completed_90: string
   covered_90: string
   actions_open: string
@@ -820,87 +987,94 @@ type DeptRow = {
   actions_overdue: string
   pulse_n: string
   pulse_avg: string | null
-  pulse_yes: string
+  heard_avg: string | null
 }
 
 export async function getDepartmentInsights(actor: SessionUser) {
   if (actor.role !== "hr") throw new AppError(403, "Дүгнэлтийг зөвхөн HR харна.")
+  const emp = `SELECT id, COALESCE(NULLIF(department, ''), 'Тодорхойгүй') AS department FROM users WHERE role <> 'hr' AND email NOT LIKE '%@my11.demo'`
   const rows = await query<DeptRow>(
-    `WITH emp AS (
-       SELECT id, COALESCE(NULLIF(department, ''), 'Тодорхойгүй') AS department
-         FROM users WHERE role <> 'hr'
-     )
+    `WITH emp AS (${emp})
      SELECT e.department,
             count(DISTINCT e.id) AS people,
             count(DISTINCT m.id) AS meetings,
-            count(DISTINCT m.id) FILTER (WHERE m.status = 'completed') AS completed,
             count(DISTINCT m.id) FILTER (WHERE m.status = 'completed' AND m.meeting_date > current_date - 90) AS completed_90,
             count(DISTINCT m.employee_id) FILTER (WHERE m.status = 'completed' AND m.meeting_date > current_date - 90) AS covered_90,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id
-              WHERE e2.department = e.department AND a.status = 'open') AS actions_open,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id
-              WHERE e2.department = e.department AND a.status = 'done') AS actions_done,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id
-              WHERE e2.department = e.department AND a.status = 'open' AND a.due_date < current_date) AS actions_overdue,
-            (SELECT count(*) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id
-               JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_n,
-            (SELECT avg(p.rating) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id
-               JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_avg,
-            (SELECT count(*) FILTER (WHERE p.next_step = 'yes') FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id
-               JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_yes
-       FROM emp e
-       LEFT JOIN meetings m ON m.employee_id = e.id
-      GROUP BY e.department
-      ORDER BY e.department`,
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open') AS actions_open,
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'done') AS actions_done,
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open' AND a.due_date < current_date) AS actions_overdue,
+            (SELECT count(*) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_n,
+            (SELECT avg(p.rating) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_avg,
+            (SELECT avg(p.heard) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department AND p.respondent_id = pm.employee_id) AS heard_avg
+       FROM emp e LEFT JOIN meetings m ON m.employee_id = e.id AND NOT m.off_record
+      GROUP BY e.department ORDER BY e.department`,
+  )
+  // Manager vs employee rating gap, per meeting where both sides answered.
+  const gaps = await query<{ department: string; pairs: string; gap: string | null }>(
+    `WITH emp AS (${emp})
+     SELECT e.department, count(*) AS pairs, avg(s.rating - w.rating) AS gap
+       FROM meetings m JOIN emp e ON e.id = m.employee_id
+       JOIN conversation_pulse w ON w.meeting_id = m.id AND w.respondent_id = m.employee_id
+       JOIN conversation_pulse s ON s.meeting_id = m.id AND s.respondent_id <> m.employee_id
+      GROUP BY e.department`,
   )
   const types = await query<{ department: string; meeting_type: MeetingType; n: string }>(
-    `SELECT COALESCE(NULLIF(u.department, ''), 'Тодорхойгүй') AS department, m.meeting_type, count(*) AS n
-       FROM meetings m JOIN users u ON u.id = m.employee_id
-      WHERE u.role <> 'hr'
-      GROUP BY 1, 2`,
+    `WITH emp AS (${emp})
+     SELECT e.department, m.meeting_type, count(*) AS n FROM meetings m JOIN emp e ON e.id = m.employee_id GROUP BY 1, 2`,
   )
   const topics = await query<{ department: string; topic: string; n: string }>(
-    `SELECT COALESCE(NULLIF(u.department, ''), 'Тодорхойгүй') AS department, t.topic, count(*) AS n
-       FROM meetings m JOIN users u ON u.id = m.employee_id, unnest(m.topics) AS t(topic)
-      WHERE u.role <> 'hr' AND m.initiator = 'employee'
-      GROUP BY 1, 2 ORDER BY n DESC`,
+    `WITH emp AS (${emp})
+     SELECT e.department, t.topic, count(*) AS n
+       FROM meetings m JOIN emp e ON e.id = m.employee_id, unnest(m.topics || m.agenda) AS t(topic)
+      WHERE NOT m.off_record GROUP BY 1, 2 ORDER BY n DESC`,
+  )
+  const trend = await query<{ month: string; n: string; avg: string }>(
+    `SELECT to_char(date_trunc('month', p.submitted_at), 'YYYY-MM') AS month, count(*) AS n, avg(p.rating) AS avg
+       FROM conversation_pulse p JOIN users u ON u.id = p.respondent_id
+      WHERE p.submitted_at > now() - interval '6 months' AND u.email NOT LIKE '%@my11.demo'
+      GROUP BY 1 ORDER BY 1`,
   )
 
   const departments = rows.map((r) => {
-    const pulseN = Number(r.pulse_n)
-    const hidden = pulseN < MIN_REPORTING
     const people = Number(r.people)
+    if (people < MIN_REPORTING) return { department: r.department, people, hidden: true as const }
+    const pulseN = Number(r.pulse_n)
+    const pulseHidden = pulseN < MIN_REPORTING
+    const gapRow = gaps.find((g) => g.department === r.department)
+    const pairs = Number(gapRow?.pairs ?? 0)
     const byType = types
       .filter((t) => t.department === r.department)
       .map((t) => ({ type: t.meeting_type, label: GUIDES[t.meeting_type]?.label ?? t.meeting_type, count: Number(t.n) }))
       .sort((a, b) => b.count - a.count)
-    const topTopics = topics
-      .filter((t) => t.department === r.department)
-      .slice(0, 3)
-      .map((t) => t.topic)
-    const coverage = people ? Math.round((Number(r.covered_90) / people) * 100) : 0
+    const topTopics = topics.filter((t) => t.department === r.department).slice(0, 3).map((t) => t.topic)
     const d = {
       department: r.department,
       people,
+      hidden: false as const,
       meetings: Number(r.meetings),
-      completed: Number(r.completed),
       completed90: Number(r.completed_90),
-      coverage90: coverage,
+      coverage90: people ? Math.round((Number(r.covered_90) / people) * 100) : 0,
       actionsOpen: Number(r.actions_open),
       actionsDone: Number(r.actions_done),
       actionsOverdue: Number(r.actions_overdue),
       pulse: {
         responses: pulseN,
-        hidden,
-        avgRating: hidden || r.pulse_avg === null ? null : Math.round(Number(r.pulse_avg) * 10) / 10,
-        clearNextStepPct: hidden ? null : Math.round((Number(r.pulse_yes) / pulseN) * 100),
+        hidden: pulseHidden,
+        avgRating: pulseHidden || r.pulse_avg === null ? null : Math.round(Number(r.pulse_avg) * 10) / 10,
+        heardAvg: pulseHidden || r.heard_avg === null ? null : Math.round(Number(r.heard_avg) * 10) / 10,
+        gap: pairs < MIN_REPORTING || gapRow?.gap == null ? null : Math.round(Number(gapRow.gap) * 10) / 10,
+        gapPairs: pairs,
       },
       byType,
       topTopics,
     }
     return { ...d, summary: summarizeDepartment(d) }
   })
-  return { departments, minReporting: MIN_REPORTING }
+  return {
+    departments,
+    minReporting: MIN_REPORTING,
+    trend: trend.filter((t) => Number(t.n) >= MIN_REPORTING).map((t) => ({ month: t.month, avg: Math.round(Number(t.avg) * 10) / 10, n: Number(t.n) })),
+  }
 }
 
 function summarizeDepartment(d: {
@@ -911,68 +1085,52 @@ function summarizeDepartment(d: {
   actionsOpen: number
   actionsDone: number
   actionsOverdue: number
-  pulse: { hidden: boolean; avgRating: number | null }
+  pulse: { hidden: boolean; avgRating: number | null; gap: number | null }
   byType: { label: string; count: number }[]
   topTopics: string[]
 }) {
   const lines: string[] = []
-  lines.push(
-    `${d.department}: ${d.people} ажилтнаас сүүлийн 90 хоногт ${d.coverage90}% нь дор хаяж нэг 1:1 уулзалт хийсэн (${d.completed90} уулзалт).`,
-  )
-  if (d.topTopics.length) lines.push(`Ажилтнууд хамгийн их ярихыг хүссэн сэдэв: ${d.topTopics.join(", ")}.`)
+  lines.push(`${d.department}: ${d.people} ажилтнаас сүүлийн 90 хоногт ${d.coverage90}% нь дор хаяж нэг 1:1 уулзалт хийсэн (${d.completed90} уулзалт).`)
+  if (d.topTopics.length) lines.push(`Хамгийн олон дурдагдсан сэдэв: ${d.topTopics.join(", ")}.`)
   if (d.byType.length) lines.push(`Гол төрөл: ${d.byType.slice(0, 3).map((t) => `${t.label} (${t.count})`).join(", ")}.`)
   const total = d.actionsOpen + d.actionsDone
-  if (total) {
-    lines.push(
-      `Тохиролцсон ${total} ажлаас ${d.actionsDone} нь дууссан${d.actionsOverdue ? `, ${d.actionsOverdue} нь хугацаа хэтэрсэн` : ""}.`,
-    )
-  }
+  if (total) lines.push(`Тохиролцсон ${total} ажлаас ${d.actionsDone} нь дууссан${d.actionsOverdue ? `, ${d.actionsOverdue} нь хугацаа хэтэрсэн` : ""}.`)
   if (!d.pulse.hidden && d.pulse.avgRating !== null) lines.push(`Уулзалтын үр өгөөжийн дундаж: ${d.pulse.avgRating}/5.`)
+  if (d.pulse.gap !== null && Math.abs(d.pulse.gap) >= 0.5) {
+    lines.push(`Менежерүүд уулзалтыг ажилтнуудаас дунджаар ${Math.abs(d.pulse.gap)} оноогоор ${d.pulse.gap > 0 ? "өндөр" : "бага"} үнэлсэн.`)
+  }
   const recs: string[] = []
   if (d.coverage90 < 70) recs.push("1:1 хамрагдалт бага байна. Удирдлагуудад тогтмол уулзалт товлохыг сануулаарай.")
   if (d.actionsOverdue > 0) recs.push("Хугацаа хэтэрсэн тохиролцоог дараагийн уулзалтаар эргэн харах хэрэгтэй.")
-  if (!d.byType.some((t) => t.label === GUIDES.career.label)) recs.push("Карьерын яриа хийгдээгүй байна.")
-  if (d.pulse.avgRating !== null && d.pulse.avgRating < 3.5) recs.push("Үр өгөөж доогуур. Удирдлагуудад ярилцлагын хөтчийг ашиглахыг зөвлөөрэй.")
+  if (d.pulse.gap !== null && d.pulse.gap >= 1) recs.push("Менежер, ажилтны үнэлгээний зөрүү их байна. Идэвхтэй сонсох дадлыг дэмжээрэй.")
+  if (d.pulse.avgRating !== null && d.pulse.avgRating < 3.5) recs.push("Үр өгөөж доогуур. Ярилцлагын хөтчийг ашиглахыг зөвлөөрэй.")
   return { lines, recommendations: recs }
 }
 
-export async function getPersonInsight(actor: SessionUser, personId: string) {
-  if (actor.role !== "hr") throw new AppError(403, "Хувь хүний дүгнэлтийг зөвхөн HR харна.")
-  const id = parse(idSchema, personId)
-  const [person] = await query<{
-    id: string
-    name: string
-    initials: string
-    department: string | null
-    job_title: string | null
-    manager_name: string | null
-    created_at: Date
-  }>(
+/** Observations (never decisions) about one person, each traceable to its source meetings. */
+async function buildPersonInsight(personId: string) {
+  const [person] = await query<{ id: string; name: string; initials: string; department: string | null; job_title: string | null; manager_name: string | null; created_at: Date }>(
     `SELECT u.id, u.name, u.initials, u.department, u.job_title, mg.name AS manager_name, u.created_at
        FROM users u LEFT JOIN users mg ON mg.id = u.manager_id
       WHERE u.id = $1 AND u.role <> 'hr'`,
-    [id],
+    [personId],
   )
   if (!person) throw new AppError(404, "Ажилтан олдсонгүй.")
-
-  const meetings = await query<{
-    meeting_type: MeetingType
-    status: Status
-    recipient_type: "manager" | "hr"
-    initiator: Initiator
-    date_key: string
-    topics: string[]
-  }>(
-    `SELECT meeting_type, status, recipient_type, initiator, to_char(meeting_date, 'YYYY-MM-DD') AS date_key, topics
+  const meetings = await query<{ id: string; meeting_type: MeetingType; status: Status; recipient_type: "manager" | "hr"; initiator: Initiator; date_key: string; topics: string[]; agenda: string[]; off_record: boolean }>(
+    `SELECT id, meeting_type, status, recipient_type, initiator, to_char(meeting_date, 'YYYY-MM-DD') AS date_key, topics, agenda, off_record
        FROM meetings WHERE employee_id = $1 ORDER BY meeting_date DESC`,
-    [id],
+    [personId],
   )
   const [actions] = await query<{ open: string; done: string; overdue: string }>(
     `SELECT count(*) FILTER (WHERE status = 'open') AS open,
             count(*) FILTER (WHERE status = 'done') AS done,
             count(*) FILTER (WHERE status = 'open' AND due_date < current_date) AS overdue
        FROM action_items WHERE owner_id = $1`,
-    [id],
+    [personId],
+  )
+  const [review] = await query<{ reviewed_at: Date; comment: string | null }>(
+    "SELECT reviewed_at, comment FROM summary_reviews WHERE user_id = $1",
+    [personId],
   )
 
   const completed = meetings.filter((m) => m.status === "completed")
@@ -983,32 +1141,29 @@ export async function getPersonInsight(actor: SessionUser, personId: string) {
   const lastOf = (type: MeetingType) => completed.find((m) => m.meeting_type === type)?.date_key ?? null
   const lastCareer = lastOf("career")
   const lastStay = lastOf("stay_interview")
-  const byType = ALL_TYPES.map((t) => ({
-    type: t,
-    label: GUIDES[t].label,
-    count: completed.filter((m) => m.meeting_type === t).length,
-  })).filter((t) => t.count > 0)
+  const byType = ALL_TYPES.map((t) => ({ type: t, label: GUIDES[t].label, count: completed.filter((m) => m.meeting_type === t).length })).filter((t) => t.count > 0)
   const topicCounts = new Map<string, number>()
-  for (const m of meetings.filter((x) => x.initiator === "employee")) {
-    for (const t of m.topics) topicCounts.set(t, (topicCounts.get(t) ?? 0) + 1)
-  }
+  for (const m of meetings.filter((x) => x.initiator === "employee" && !x.off_record)) for (const t of m.topics) topicCounts.set(t, (topicCounts.get(t) ?? 0) + 1)
   const topTopics = [...topicCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t]) => t)
   const tenureDays = daysBetween(new Date(person.created_at).toISOString().slice(0, 10), today)
+  const label = (m: { meeting_type: MeetingType }) => GUIDES[m.meeting_type]?.label ?? m.meeting_type
+  const source = (m: (typeof meetings)[number]) => ({ date: m.date_key, label: label(m), channel: m.recipient_type })
 
-  const signals: { level: "ok" | "warn"; text: string }[] = []
-  if (daysSinceLast === null) signals.push({ level: "warn", text: "Одоогоор дууссан 1:1 уулзалт алга." })
-  else if (daysSinceLast > 45) signals.push({ level: "warn", text: `Сүүлийн 1:1 уулзалтаас хойш ${daysSinceLast} хоног өнгөрсөн.` })
-  else signals.push({ level: "ok", text: `Сүүлийн 1:1 уулзалт ${daysSinceLast} хоногийн өмнө болсон.` })
-  if (!lastCareer || daysBetween(lastCareer, today) > 180) {
-    signals.push({ level: "warn", text: "Сүүлийн 6 сард карьерын яриа хийгээгүй." })
-  }
-  if (!lastStay && tenureDays > 180) signals.push({ level: "warn", text: "Stay interview хийгдээгүй." })
-  if (Number(actions.overdue) > 0) {
-    signals.push({ level: "warn", text: `${actions.overdue} тохиролцсон ажлын хугацаа хэтэрсэн.` })
-  }
-  if (meetings.filter((m) => m.initiator === "employee" && m.recipient_type === "hr").length >= 2) {
-    signals.push({ level: "warn", text: "HR-тай олон удаа уулзах хүсэлт гаргасан. Дэмжлэг хэрэгтэй эсэхийг анхаараарай." })
-  }
+  // Observations: what was mentioned repeatedly in the last 3 meetings (topics/agenda only).
+  const recent = meetings.filter((m) => !m.off_record && m.status !== "cancelled").slice(0, 3)
+  const mentions = new Map<string, typeof recent>()
+  for (const m of recent) for (const t of new Set([...m.topics, ...m.agenda])) mentions.set(t, [...(mentions.get(t) ?? []), m])
+  const observations = [...mentions.entries()]
+    .filter(([, ms]) => ms.length >= 2)
+    .map(([topic, ms]) => ({ text: `Сүүлийн ${recent.length} уулзалтын ${ms.length}-д нь "${topic}" дурдагдсан.`, sources: ms.map(source) }))
+
+  const signals: { level: "ok" | "warn"; text: string; sources: ReturnType<typeof source>[] }[] = []
+  if (daysSinceLast === null) signals.push({ level: "warn", text: "Одоогоор дууссан 1:1 уулзалт алга.", sources: [] })
+  else if (daysSinceLast > 45) signals.push({ level: "warn", text: `Сүүлийн 1:1 уулзалтаас хойш ${daysSinceLast} хоног өнгөрсөн.`, sources: [source(completed[0])] })
+  else signals.push({ level: "ok", text: `Сүүлийн 1:1 уулзалт ${daysSinceLast} хоногийн өмнө болсон.`, sources: [source(completed[0])] })
+  if (!lastCareer || daysBetween(lastCareer, today) > 180) signals.push({ level: "warn", text: "Сүүлийн 6 сард карьерын яриа хийгээгүй.", sources: [] })
+  if (!lastStay && tenureDays > 180) signals.push({ level: "warn", text: "Stay interview хийгдээгүй.", sources: [] })
+  if (Number(actions.overdue) > 0) signals.push({ level: "warn", text: `${actions.overdue} тохиролцсон ажлын хугацаа хэтэрсэн.`, sources: [] })
 
   const suggested: MeetingType[] = []
   if (tenureDays < 100 && !lastOf("onboarding")) suggested.push("onboarding")
@@ -1017,14 +1172,7 @@ export async function getPersonInsight(actor: SessionUser, personId: string) {
   if (!suggested.length) suggested.push("wellbeing")
 
   return {
-    person: {
-      id: person.id,
-      name: person.name,
-      initials: person.initials,
-      department: person.department,
-      jobTitle: person.job_title,
-      managerName: person.manager_name,
-    },
+    person: { id: person.id, name: person.name, initials: person.initials, department: person.department, jobTitle: person.job_title, managerName: person.manager_name },
     totals: {
       meetings: meetings.length,
       completed: completed.length,
@@ -1038,8 +1186,34 @@ export async function getPersonInsight(actor: SessionUser, personId: string) {
     lastStay,
     byType,
     topTopics,
+    observations,
     actions: { open: Number(actions.open), done: Number(actions.done), overdue: Number(actions.overdue) },
     signals,
     suggested: suggested.map((t) => ({ type: t, label: GUIDES[t].label })),
+    sources: completed.slice(0, 12).map(source),
+    review: review ? { reviewedAt: review.reviewed_at, comment: review.comment } : null,
   }
+}
+
+export async function getPersonInsight(actor: SessionUser, personId: string) {
+  if (actor.role !== "hr") throw new AppError(403, "Хувь хүний дүгнэлтийг зөвхөн HR харна.")
+  const id = parse(idSchema, personId)
+  return buildPersonInsight(id)
+}
+
+/** The employee sees their own summary first and may add a comment HR will see. */
+export async function getMySummary(actor: SessionUser) {
+  return buildPersonInsight(actor.id)
+}
+
+const reviewSchema = z.object({ comment: z.string().trim().max(1000, { error: "Тайлбар 1000 тэмдэгтээс хэтэрсэн байна." }).optional() })
+
+export async function saveMyReview(actor: SessionUser, input: unknown) {
+  const { comment } = parse(reviewSchema, input)
+  await query(
+    `INSERT INTO summary_reviews (user_id, comment) VALUES ($1, $2)
+     ON CONFLICT (user_id) DO UPDATE SET comment = EXCLUDED.comment, reviewed_at = now()`,
+    [actor.id, comment || null],
+  )
+  return getMySummary(actor)
 }

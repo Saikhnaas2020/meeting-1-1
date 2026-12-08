@@ -57,6 +57,13 @@ export type Meeting = {
   createdAt: number
   followUps: FollowUp[]
   pulseSubmitted: boolean
+  /** Notes both sides see (unlike private notes). */
+  sharedNotes?: string
+  /** Summary draft; it counts as confirmed only when both sides approved it. */
+  summary?: string
+  summaryConfirmed: { employee: boolean; staff: boolean }
+  /** Off the record: nothing about the conversation is stored, no suggestions run. */
+  offRecord: boolean
 }
 
 export const HR_TEAM_NAME = "Хүний нөөцийн баг"
@@ -87,7 +94,7 @@ export const HR_TOPICS = [
 ]
 
 /** Aggregate pulse results are hidden until at least this many responses exist. */
-export const MIN_REPORTING = 3
+export const MIN_REPORTING = 5
 
 export class AppError extends Error {
   constructor(

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
+  BookmarkPlus,
   BriefcaseBusiness,
   CalendarPlus,
   CalendarDays,
@@ -26,6 +27,7 @@ import {
   MessageSquareText,
   Monitor,
   MoreHorizontal,
+  Repeat,
   ShieldCheck,
   Sparkles,
   UsersRound,
@@ -52,8 +54,18 @@ import {
   TeamPage,
   type StartRequest,
 } from "./Conversations"
+import {
+  AgendaAdd,
+  AuditLog,
+  GrowthPage,
+  MeetingBrief,
+  OffRecordToggle,
+  PrivacyMatrix,
+  SaveToGrowth,
+  SharedNotesAndSummary,
+} from "./Collaboration"
 
-type Page = "home" | "meetings" | "team" | "insights"
+type Page = "home" | "meetings" | "team" | "insights" | "growth"
 type ToastState = { message: string; kind: "ok" | "error" } | null
 
 const TOPICS = [
@@ -122,8 +134,16 @@ export default function My11App({
   managerName: string | null
   initialMeetings: Meeting[]
 }) {
-  const role = user.role
+  // A manager or HR user who has a manager can also act as an employee.
+  const canBeEmployee = user.role !== "employee" && Boolean(managerName)
+  const [viewAs, setViewAs] = useState<"staff" | "employee">("staff")
+  const role: SessionUser["role"] = viewAs === "employee" ? "employee" : user.role
   const [page, setPage] = useState<Page>("home")
+  const [privacyOpen, setPrivacyOpen] = useState(false)
+  const switchView = (v: "staff" | "employee") => {
+    setViewAs(v)
+    setPage("home")
+  }
   const [wizardOpen, setWizardOpen] = useState(false)
   const [targetChooserOpen, setTargetChooserOpen] = useState(false)
   const [requestTarget, setRequestTarget] = useState<"manager" | "hr">("manager")
@@ -175,7 +195,16 @@ export default function My11App({
 
   return (
     <div className="app-shell">
-      <Header user={user} page={page} onPage={setPage} />
+      <Header
+        user={user}
+        role={role}
+        page={page}
+        onPage={setPage}
+        canSwitch={canBeEmployee}
+        viewAs={viewAs}
+        onSwitch={switchView}
+        onPrivacy={() => setPrivacyOpen(true)}
+      />
       <main id="main-content" className="main">
         {role === "employee" ? (
           page === "home" ? (
@@ -189,13 +218,15 @@ export default function My11App({
               onConfirm={(id) => changeStatus(id, { action: "confirm" }, "Уулзалтын цаг баталгаажлаа")}
               onReschedule={(meeting) => setRescheduleMeeting(meeting)}
             />
+          ) : page === "growth" ? (
+            <GrowthPage onNotify={notify} onError={fail} />
           ) : (
             <MeetingsPage meetings={meetings.filter((m) => m.isMine)} onOpen={(m) => setSelectedId(m.id)} />
           )
         ) : page === "team" && role === "manager" ? (
           <TeamPage onStart={setStartRequest} />
         ) : page === "insights" && role === "hr" ? (
-          <InsightsPage onStart={setStartRequest} />
+          <InsightsPage onStart={setStartRequest} audit={<AuditLog />} />
         ) : (
           <ManagerHome
             firstName={firstName}
@@ -210,6 +241,7 @@ export default function My11App({
         )}
       </main>
       <MobileNav role={role} page={page} onPage={setPage} />
+      {privacyOpen && <PrivacyMatrix onClose={() => setPrivacyOpen(false)} />}
       {startRequest && role !== "employee" && (
         <StartConversation
           role={role}
@@ -283,16 +315,25 @@ export default function My11App({
 
 function Header({
   user,
+  role,
   page,
   onPage,
+  canSwitch,
+  viewAs,
+  onSwitch,
+  onPrivacy,
 }: {
   user: SessionUser
+  role: SessionUser["role"]
   page: Page
   onPage: (page: Page) => void
+  canSwitch: boolean
+  viewAs: "staff" | "employee"
+  onSwitch: (v: "staff" | "employee") => void
+  onPrivacy: () => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
-  const role = user.role
   const logout = async () => {
     setLeaving(true)
     try {
@@ -323,6 +364,9 @@ function Header({
           </button>
           <button className={page === "meetings" ? "active" : ""} onClick={() => onPage("meetings")}>
             Миний уулзалтууд
+          </button>
+          <button className={page === "growth" ? "active" : ""} onClick={() => onPage("growth")}>
+            Миний хөгжил
           </button>
         </nav>
       )}
@@ -356,6 +400,24 @@ function Header({
                 <strong>{user.name}</strong>
                 <small>{user.email}</small>
               </div>
+              {canSwitch && (
+                <button
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onSwitch(viewAs === "staff" ? "employee" : "staff")
+                  }}
+                >
+                  <Repeat size={17} /> {viewAs === "staff" ? "Ажилтны харагдац руу" : user.role === "hr" ? "HR-ын харагдац руу" : "Удирдлагын харагдац руу"}
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  onPrivacy()
+                }}
+              >
+                <ShieldCheck size={17} /> Нууцлалын дүрэм
+              </button>
               <button onClick={logout} disabled={leaving}>
                 {leaving ? <LoaderCircle className="spin" size={17} /> : <LogOut size={17} />} Гарах
               </button>
@@ -376,13 +438,18 @@ function MobileNav({ role, page, onPage }: { role: SessionUser["role"]; page: Pa
         ? { page: "team", label: "Миний баг", icon: <UsersRound size={21} /> }
         : { page: "insights", label: "Дүгнэлт", icon: <BarChart3 size={21} /> }
   return (
-    <nav className="mobile-nav" aria-label="Үндсэн цэс">
+    <nav className="mobile-nav" aria-label="Үндсэн цэс" style={role === "employee" ? { gridTemplateColumns: "1fr 1fr 1fr" } : undefined}>
       <button className={page === "home" ? "active" : ""} onClick={() => onPage("home")}>
         <Home size={21} /> <span>Нүүр</span>
       </button>
       <button className={page === second.page ? "active" : ""} onClick={() => onPage(second.page)}>
         {second.icon} <span>{second.label}</span>
       </button>
+      {role === "employee" && (
+        <button className={page === "growth" ? "active" : ""} onClick={() => onPage("growth")}>
+          <BookmarkPlus size={21} /> <span>Хөгжил</span>
+        </button>
+      )}
     </nav>
   )
 }
@@ -944,6 +1011,7 @@ function RequestWizard({
   const [time, setTime] = useState("")
   const [backupTime, setBackupTime] = useState("")
   const [mode, setMode] = useState<MeetingMode>("Биечлэн")
+  const [offRecord, setOffRecord] = useState(false)
   const [error, setError] = useState("")
   const [success, setSuccess] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -974,6 +1042,7 @@ function RequestWizard({
         backupTime,
         mode,
         requestKey,
+        offRecord,
       })
       onCreated(meeting)
       setSuccess(true)
@@ -1162,6 +1231,13 @@ function RequestWizard({
                       last
                     />
                   </div>
+                  <label className="off-record-check">
+                    <input type="checkbox" checked={offRecord} onChange={(e) => setOffRecord(e.target.checked)} />
+                    <span>
+                      <strong>Off the record</strong>
+                      <small>Энэ уулзалтаас юу ч хадгалагдахгүй, санал ажиллахгүй.</small>
+                    </span>
+                  </label>
                   {note && (
                     <div className="privacy-note">
                       <MessageCircleHeart size={17} />
@@ -1402,16 +1478,20 @@ function PulseForm({
   onError: (e: unknown) => void
 }) {
   const [rating, setRating] = useState(0)
-  const [nextStep, setNextStep] = useState<NextStep | "">("")
+  const [heard, setHeard] = useState(0)
   const [feedback, setFeedback] = useState("")
   const [saving, setSaving] = useState(false)
+  // Both sides answer privately; HR only sees aggregates and the manager/employee gap.
+  const heardQuestion = meeting.isMine
+    ? "Таныг сонссон гэж мэдэрсэн үү?"
+    : "Ажилтан өөрийгөө сонсогдсон гэж мэдэрсэн гэж бодож байна уу?"
   const submit = async () => {
     if (saving) return
     setSaving(true)
     try {
       const d = await api<{ meeting: Meeting }>(`/api/meetings/${meeting.id}/pulse`, "POST", {
         rating,
-        nextStep,
+        heard,
         feedback: feedback.trim() || undefined,
       })
       onMeeting(d.meeting)
@@ -1422,31 +1502,22 @@ function PulseForm({
       setSaving(false)
     }
   }
+  const Scale = ({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) => (
+    <div className="pulse-scale" role="radiogroup" aria-label={label}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button key={n} role="radio" aria-checked={value === n} className={value === n ? "selected" : ""} onClick={() => onChange(n)}>
+          {n}
+        </button>
+      ))}
+    </div>
+  )
   return (
     <div className="pulse-card">
-      <span className="mini-label">CONVERSATION PULSE</span>
-      <h3>Энэ яриа хэр хэрэгтэй байсан бэ?</h3>
-      <div className="pulse-scale" role="radiogroup" aria-label="1-5 оноо">
-        {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} role="radio" aria-checked={rating === n} className={rating === n ? "selected" : ""} onClick={() => setRating(n)}>
-            {n}
-          </button>
-        ))}
-      </div>
-      <h3>Дараагийн алхам тодорхой болсон уу?</h3>
-      <div className="mode-switch">
-        {(
-          [
-            ["yes", "Тийм"],
-            ["partly", "Хэсэгчлэн"],
-            ["no", "Үгүй"],
-          ] as const
-        ).map(([value, label]) => (
-          <button key={value} className={nextStep === value ? "selected" : ""} onClick={() => setNextStep(value)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <span className="mini-label">CONVERSATION PULSE · НУУЦ</span>
+      <h3>Энэ уулзалт танд хэр үр дүнтэй байв?</h3>
+      <Scale value={rating} onChange={setRating} label="Үр дүн 1-5" />
+      <h3>{heardQuestion}</h3>
+      <Scale value={heard} onChange={setHeard} label="Сонсогдсон 1-5" />
       <textarea
         id={`pulse-${meeting.id}`}
         value={feedback}
@@ -1454,11 +1525,11 @@ function PulseForm({
         onChange={(e) => setFeedback(e.target.value)}
         placeholder="Нэмэлт сэтгэгдэл (заавал биш)"
       />
-      <button className="primary-button wide" onClick={submit} disabled={saving || !rating || !nextStep}>
+      <button className="primary-button wide" onClick={submit} disabled={saving || !rating || !heard}>
         {saving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Үнэлгээ илгээх
       </button>
       <p className="recipient-privacy">
-        <Lock size={13} /> HR зөвхөн нэгтгэсэн дүнг харна.
+        <Lock size={13} /> Нөгөө тал таны үнэлгээг харахгүй. HR зөвхөн 5+ хариултын нэгтгэсэн дүнг харна.
       </p>
     </div>
   )
@@ -1592,8 +1663,13 @@ function MeetingDetails({
           </div>
         )}
 
-        {ACTIVE.includes(meeting.status) && <GuidePanel meeting={meeting} />}
-        <HistoryTips meeting={meeting} meetings={meetings} onOpen={onOpenOther} />
+        <OffRecordToggle meeting={meeting} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
+        {meeting.initiator !== "employee" && meeting.isMine && (
+          <AgendaAdd meeting={meeting} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
+        )}
+        {ACTIVE.includes(meeting.status) && <MeetingBrief meeting={meeting} meetings={meetings} onOpen={onOpenOther} />}
+        {ACTIVE.includes(meeting.status) && !meeting.offRecord && <GuidePanel meeting={meeting} />}
+        {!ACTIVE.includes(meeting.status) && <HistoryTips meeting={meeting} meetings={meetings} onOpen={onOpenOther} />}
 
         {(meeting.followUps.length > 0 || ["confirmed", "completed"].includes(meeting.status)) && (
           <div className="follow-up">
@@ -1618,7 +1694,7 @@ function MeetingDetails({
                 </p>
               </div>
             ))}
-            {["confirmed", "completed"].includes(meeting.status) && (
+            {["confirmed", "completed"].includes(meeting.status) && !meeting.offRecord && (
               <FollowUpForm meeting={meeting} user={user} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
             )}
           </div>
@@ -1633,7 +1709,11 @@ function MeetingDetails({
           </p>
         )}
 
-        <PrivateNote meeting={meeting} user={user} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
+        <SharedNotesAndSummary meeting={meeting} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
+        <SaveToGrowth meeting={meeting} onNotify={onNotify} onError={onError} />
+        {!meeting.offRecord && (
+          <PrivateNote meeting={meeting} user={user} onMeeting={onMeeting} onNotify={onNotify} onError={onError} />
+        )}
 
         {meeting.canAccept && (
           <div className="detail-actions stacked">

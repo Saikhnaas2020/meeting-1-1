@@ -243,6 +243,53 @@ async function main() {
     await expectError(svc.getPersonInsight(employee, employee.id), 403)
   })
 
+  await test("Хуваалцсан тэмдэглэл хоёр талд харагдана; хураангуй хоёр тал баталсны дараа л баталгаажна", async () => {
+    const m = await svc.inviteMeeting(manager, { ...invite, type: "general", employeeId: employee.id, requestKey: crypto.randomUUID() })
+    created.push(m.id)
+    await svc.updateMeetingStatus(employee, m.id, { action: "confirm" })
+    await svc.updateMeetingContent(employee, m.id, { action: "sharedNotes", content: "- Сургалтын төлөвлөгөө" })
+    assert.equal((await svc.getMeeting(manager, m.id)).sharedNotes, "- Сургалтын төлөвлөгөө")
+    await expectError(svc.updateMeetingContent(otherManager, m.id, { action: "sharedNotes", content: "x" }), 404)
+    const s1 = await svc.updateMeetingContent(manager, m.id, { action: "summary", content: "Сургалтын төлөвлөгөө гаргана." })
+    assert.ok(s1.summaryConfirmed.staff && !s1.summaryConfirmed.employee)
+    const s2 = await svc.updateMeetingContent(employee, m.id, { action: "confirmSummary" })
+    assert.ok(s2.summaryConfirmed.staff && s2.summaryConfirmed.employee)
+    const s3 = await svc.updateMeetingContent(employee, m.id, { action: "summary", content: "Засварласан хураангуй." })
+    assert.ok(s3.summaryConfirmed.employee && !s3.summaryConfirmed.staff, "засвар хийвэл нөгөө талын баталгаа арилна")
+  })
+
+  await test("Off the record: тэмдэглэл, хураангуй, тохиролцоо хадгалагдахгүй", async () => {
+    const m = await svc.createMeeting(employee, { ...base, requestKey: crypto.randomUUID(), offRecord: true })
+    created.push(m.id)
+    assert.ok(m.offRecord)
+    await svc.updateMeetingStatus(manager, m.id, { action: "confirm" })
+    await expectError(svc.savePrivateNote(employee, m.id, { content: SECRET }), 409)
+    await expectError(svc.updateMeetingContent(employee, m.id, { action: "sharedNotes", content: SECRET }), 409)
+    await expectError(svc.createFollowUp(manager, m.id, { task: "Нууц ажил", ownerId: employee.id }), 409)
+    await expectError(svc.addGrowth(employee, { kind: "tip", content: SECRET, meetingId: m.id }), 409)
+  })
+
+  await test("Хөгжлийн түүх зөвхөн эзэндээ харагдана", async () => {
+    const before = (await svc.listGrowth(employee)).length
+    const list = await svc.addGrowth(employee, { kind: "goal", content: `Тест зорилго ${SECRET}` })
+    assert.equal(list.length, before + 1)
+    assert.ok(!(await svc.listGrowth(manager)).some((g) => g.content.includes(SECRET)))
+    const mine = list.find((g) => g.content.includes(SECRET))!
+    await svc.deleteGrowth(manager, mine.id) // өөр хүний мөрийг устгаж чадахгүй
+    assert.equal((await svc.listGrowth(employee)).length, before + 1)
+    await svc.deleteGrowth(employee, mine.id)
+  })
+
+  await test("Ажилтан өөрийн дүгнэлтийг харж тайлбар нэмнэ; HR тэр тайлбарыг харна; audit зөвхөн HR", async () => {
+    const mine = await svc.saveMyReview(employee, { comment: "Тест тайлбар" })
+    assert.equal(mine.review?.comment, "Тест тайлбар")
+    const hrView = await svc.getPersonInsight(hr, employee.id)
+    assert.equal(hrView.review?.comment, "Тест тайлбар")
+    assert.ok(!JSON.stringify(hrView).includes(SECRET))
+    await expectError(svc.listAudit(manager), 403)
+    assert.ok(Array.isArray(await svc.listAudit(hr)))
+  })
+
   console.log(`\nБүгд амжилттай: ${passed} тест`)
 }
 

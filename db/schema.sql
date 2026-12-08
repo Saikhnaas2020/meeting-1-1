@@ -143,3 +143,35 @@ UPDATE meetings SET meeting_type = CASE
     WHEN 'Халамж, хангамж' = ANY(topics) OR 'Ажлын орчин' = ANY(topics) THEN 'support'
     ELSE 'general' END
   WHERE initiator = 'employee' AND meeting_type = 'general';
+
+-- ---------- v3: shared notes, two-key summary, off the record, growth history ----------
+-- shared_notes: visible to both sides of the meeting (unlike private_notes).
+-- summary: drafted by either side; stored as "confirmed" only when BOTH sides approve.
+-- off_record: nothing about the conversation is stored and no suggestions run.
+ALTER TABLE meetings ADD COLUMN IF NOT EXISTS shared_notes text CHECK (char_length(shared_notes) <= 5000);
+ALTER TABLE meetings ADD COLUMN IF NOT EXISTS summary text CHECK (char_length(summary) <= 3000);
+ALTER TABLE meetings ADD COLUMN IF NOT EXISTS summary_employee_ok boolean NOT NULL DEFAULT false;
+ALTER TABLE meetings ADD COLUMN IF NOT EXISTS summary_staff_ok boolean NOT NULL DEFAULT false;
+ALTER TABLE meetings ADD COLUMN IF NOT EXISTS off_record boolean NOT NULL DEFAULT false;
+
+-- Pulse: "were you heard?" (1-5); next_step becomes optional.
+ALTER TABLE conversation_pulse ADD COLUMN IF NOT EXISTS heard int CHECK (heard BETWEEN 1 AND 5);
+ALTER TABLE conversation_pulse ALTER COLUMN next_step DROP NOT NULL;
+
+-- Personal growth history: owned by the employee, visible only to them.
+CREATE TABLE IF NOT EXISTS growth_entries (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  meeting_id uuid REFERENCES meetings(id) ON DELETE SET NULL,
+  kind       text NOT NULL CHECK (kind IN ('tip', 'feedback', 'recognition', 'goal')),
+  content    text NOT NULL CHECK (char_length(content) BETWEEN 2 AND 600),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS growth_entries_user_idx ON growth_entries(user_id, created_at);
+
+-- The employee reviews their own summary (and may comment) before HR reads it.
+CREATE TABLE IF NOT EXISTS summary_reviews (
+  user_id     uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  reviewed_at timestamptz NOT NULL DEFAULT now(),
+  comment     text CHECK (char_length(comment) <= 1000)
+);
