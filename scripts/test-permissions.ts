@@ -312,7 +312,11 @@ async function main() {
     await svc.getRecommendations(manager)
     const notes = await query<{ n: string }>("SELECT count(*) AS n FROM notifications WHERE user_id = $1 AND message LIKE $2", [manager.id, `Санал: ${employee2.name} —%`])
     assert.equal(Number(notes[0].n), 1, "давхар мэдэгдэл үүсэхгүй")
-    await expectError(svc.getRecommendations(employee), 403)
+    const mine = await svc.getRecommendations(employee)
+    assert.ok(mine.every((r) => r.personId === employee.id), "ажилтан зөвхөн өөрийнхөө тухай санал авна")
+    assert.ok(mine.every((r) => r.action !== "start"), "ажилтан бусдыг урих санал авахгүй")
+    const hrBadges = await svc.getMyBadges(hr)
+    assert.ok(hrBadges.owner && hrBadges.totalStars === 15 && hrBadges.badges.every((b) => b.stars === 5), "HR-ын badge бүтэн")
   })
 
   console.log(`\nБүгд амжилттай: ${passed} тест`)

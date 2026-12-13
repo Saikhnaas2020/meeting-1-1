@@ -721,9 +721,9 @@ export function StarRow({ value, size = 18 }: { value: number; size?: number }) 
 }
 
 export function BadgeShelf({ refreshKey }: { refreshKey?: string }) {
-  const [data, setData] = useState<{ badges: BadgeData[]; totalStars: number } | null>(null)
+  const [data, setData] = useState<{ badges: BadgeData[]; totalStars: number; owner?: boolean } | null>(null)
   useEffect(() => {
-    api<{ badges: BadgeData[]; totalStars: number }>("/api/me/badges")
+    api<{ badges: BadgeData[]; totalStars: number; owner?: boolean }>("/api/me/badges")
       .then(setData)
       .catch(() => setData(null))
   }, [refreshKey])
@@ -735,6 +735,7 @@ export function BadgeShelf({ refreshKey }: { refreshKey?: string }) {
           <span className="mini-label">BADGE ЦУГЛУУЛГА</span>
           <h2>
             Миний badge <em>{data.totalStars} / 15 ★</em>
+            {data.owner && <span className="owner-pill">Хөтөлбөрийн эзэн</span>}
           </h2>
         </div>
       </div>
@@ -753,9 +754,11 @@ export function BadgeShelf({ refreshKey }: { refreshKey?: string }) {
                 <span style={{ width: `${b.next ? Math.min(100, (b.count / b.next) * 100) : 100}%` }} />
               </div>
               <small>
-                {b.next
-                  ? `${b.count} ${b.unit} · дараагийн од хүртэл ${b.next - b.count}`
-                  : `${b.count} ${b.unit} · 5 од бүрэн цуглуулсан! 🎉`}
+                {data.owner
+                  ? "HR · хөтөлбөрийн эзэн · бүрэн 🎉"
+                  : b.next
+                    ? `${b.count} ${b.unit} · дараагийн од хүртэл ${b.next - b.count}`
+                    : `${b.count} ${b.unit} · 5 од бүрэн цуглуулсан! 🎉`}
               </small>
             </div>
           </article>
@@ -777,6 +780,9 @@ type Rec = {
   daysSinceLast: number | null
   suggestedType: string
   suggestedLabel: string
+  action: "start" | "request" | "open"
+  recipient?: "manager" | "hr"
+  meetingId?: string
 }
 
 const PRIORITY_LABEL = { high: "Яаралтай", medium: "Анхаарах", low: "Санал" } as const
@@ -785,10 +791,14 @@ export function RecommendationList({
   role,
   refreshKey,
   onStart,
+  onRequest,
+  onOpenMeeting,
 }: {
-  role: "manager" | "hr"
+  role: "employee" | "manager" | "hr"
   refreshKey?: string
-  onStart: (r: { personId: string; type: MeetingType }) => void
+  onStart?: (r: { personId: string; type: MeetingType }) => void
+  onRequest?: (recipient: "manager" | "hr") => void
+  onOpenMeeting?: (id: string) => void
 }) {
   const [recs, setRecs] = useState<Rec[] | null>(null)
   const [showAll, setShowAll] = useState(false)
@@ -823,7 +833,7 @@ export function RecommendationList({
             <CheckCircle2 size={22} />
           </span>
           <div>
-            <h3>{role === "hr" ? "Бүх ажилтан хэмнэлтэй байна" : "Таны баг тогтмол ярилцаж байна"}</h3>
+            <h3>{role === "hr" ? "Бүх ажилтан хэмнэлтэй байна" : role === "employee" ? "Та тогтмол ярилцаж байна" : "Таны баг тогтмол ярилцаж байна"}</h3>
             <p>Удаан уулзаагүй хүн гарвал энд санал болгож, мэдэгдэл илгээнэ.</p>
           </div>
         </div>
@@ -833,18 +843,38 @@ export function RecommendationList({
             <article key={r.personId} className={`rec-card rec-${r.priority}`}>
               <div className="rec-head">
                 <span className="avatar avatar-md" aria-hidden="true">
-                  {r.initials}
+                  {role === "employee" ? (r.action === "open" ? "!" : r.recipient === "hr" ? "HR" : "1:1") : r.initials}
                 </span>
                 <div>
-                  <h3>{r.name}</h3>
-                  <small>{r.department ?? "—"}</small>
+                  <h3>
+                    {role === "employee"
+                      ? r.action === "open"
+                        ? "Анхаарах зүйл"
+                        : r.recipient === "hr"
+                          ? "HR-тай ярилцах"
+                          : "Удирдлагатайгаа уулзах"
+                      : r.name}
+                  </h3>
+                  <small>{role === "employee" ? r.suggestedLabel : r.department ?? "—"}</small>
                 </div>
                 <span className="rec-badge">{PRIORITY_LABEL[r.priority]}</span>
               </div>
               <p>{r.reason}</p>
-              <button className="primary-button small" onClick={() => onStart({ personId: r.personId, type: r.suggestedType as MeetingType })}>
-                <Clock3 size={15} /> {r.suggestedLabel} товлох
-              </button>
+              {r.action === "start" && (
+                <button className="primary-button small" onClick={() => onStart?.({ personId: r.personId, type: r.suggestedType as MeetingType })}>
+                  <Clock3 size={15} /> {r.suggestedLabel} товлох
+                </button>
+              )}
+              {r.action === "request" && (
+                <button className="primary-button small" onClick={() => onRequest?.(r.recipient ?? "manager")}>
+                  <Clock3 size={15} /> Уулзалт хүсэх
+                </button>
+              )}
+              {r.action === "open" && r.meetingId && (
+                <button className="secondary-button small" onClick={() => onOpenMeeting?.(r.meetingId!)}>
+                  Нээх
+                </button>
+              )}
             </article>
           ))}
         </div>

@@ -200,10 +200,18 @@ export default function My11App({
     .map((m) => `${m.id}:${m.status}:${m.pulseSubmitted}:${m.followUps.filter((f) => f.done).length}`)
     .join("|")
   const badges = <BadgeShelf refreshKey={`${viewAs}|${badgeKey}`} />
-  const recommendations =
-    role === "employee" ? null : (
-      <RecommendationList role={role === "hr" ? "hr" : "manager"} refreshKey={badgeKey} onStart={setStartRequest} />
-    )
+  const recommendations = (
+    <RecommendationList
+      role={role}
+      refreshKey={`${viewAs}|${badgeKey}`}
+      onStart={setStartRequest}
+      onRequest={(recipient) => {
+        setRequestTarget(recipient)
+        setWizardOpen(true)
+      }}
+      onOpenMeeting={(id) => setSelectedId(id)}
+    />
+  )
 
   return (
     <div className="app-shell">
@@ -223,6 +231,7 @@ export default function My11App({
           page === "home" ? (
             <EmployeeHome
               badges={badges}
+              recommendations={recommendations}
               firstName={firstName}
               meetings={meetings.filter((m) => m.isMine)}
               busyId={busyId}
@@ -475,6 +484,7 @@ function MobileNav({ role, page, onPage }: { role: SessionUser["role"]; page: Pa
 
 function EmployeeHome({
   badges,
+  recommendations,
   firstName,
   meetings,
   busyId,
@@ -485,6 +495,7 @@ function EmployeeHome({
   onReschedule,
 }: {
   badges: React.ReactNode
+  recommendations: React.ReactNode
   firstName: string
   meetings: Meeting[]
   busyId: string | null
@@ -533,6 +544,7 @@ function EmployeeHome({
         </div>
       </section>
 
+      {recommendations}
       {badges}
 
       {invites.length > 0 && (

@@ -767,7 +767,7 @@ textarea:focus, input:focus, select:focus { border-color: var(--green-500); box-
 .pulse-hint { font-size: 12.5px; color: var(--muted); min-height: 18px; }
 
 /* ---------- recommendations & notification bell ---------- */
-.rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .rec-card { display: grid; gap: 10px; padding: 16px; border-radius: var(--radius); background: var(--glass, #fff); border: 1px solid var(--glass-edge, var(--line)); box-shadow: var(--shadow); border-left: 4px solid #c9d0ff; }
 .rec-card.rec-high { border-left-color: #ff7a59; }
 .rec-card.rec-medium { border-left-color: #ffb020; }
@@ -795,3 +795,4 @@ textarea:focus, input:focus, select:focus { border-color: var(--green-500); box-
 }
 .rec-badge { flex: none; white-space: nowrap; }
 .rec-head h3 { overflow-wrap: anywhere; }
+.owner-pill { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 99px; background: linear-gradient(90deg, #ffd34d, #ffb020); color: #5a3a00; }

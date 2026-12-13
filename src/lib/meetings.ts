@@ -1232,7 +1232,7 @@ export type Badge = {
   next: number | null
 }
 
-export async function getMyBadges(actor: SessionUser): Promise<{ badges: Badge[]; totalStars: number }> {
+export async function getMyBadges(actor: SessionUser): Promise<{ badges: Badge[]; totalStars: number; owner: boolean }> {
   const [row] = await query<{ meetings: string; actions: string; pulses: string }>(
     `SELECT
        (SELECT count(*) FROM meetings
@@ -1250,7 +1250,15 @@ export async function getMyBadges(actor: SessionUser): Promise<{ badges: Badge[]
     make("rhythm", "Тогтмол хэмнэл", "Тохиролцсон ажлаа биелүүлэх тусам од нэмэгдэнэ.", "тохиролцоо", Number(row.actions)),
     make("care", "Халамж", "Уулзалтын дараа үнэлгээ өгч, санал хуваалцсанд.", "үнэлгээ", Number(row.pulses)),
   ]
-  return { badges, totalStars: badges.reduce((n, b) => n + b.stars, 0) }
+  if (actor.role === "hr") {
+    // HR owns the 1:1 programme: its badges are always shown complete.
+    for (const b of badges) {
+      b.stars = 5
+      b.next = null
+    }
+    return { badges, totalStars: 15, owner: true }
+  }
+  return { badges, totalStars: badges.reduce((n, b) => n + b.stars, 0), owner: false }
 }
 
 // ---------- recommendations: who is overdue for a conversation ----------
@@ -1267,6 +1275,10 @@ export type Recommendation = {
   daysSinceLast: number | null
   suggestedType: MeetingType
   suggestedLabel: string
+  /** start: manager/HR invites; request: employee asks manager or HR; open: open an existing meeting. */
+  action: "start" | "request" | "open"
+  recipient?: "manager" | "hr"
+  meetingId?: string
 }
 
 type RecRow = {
@@ -1289,7 +1301,11 @@ type RecRow = {
 const PRIORITY_ORDER = { high: 0, medium: 1, low: 2 } as const
 
 export async function getRecommendations(actor: SessionUser): Promise<Recommendation[]> {
-  if (actor.role === "employee") throw new AppError(403, "Санал болголтыг удирдлага, HR харна.")
+  if (actor.role === "employee") {
+    const mine = await getEmployeeRecommendations(actor)
+    await notifyRecommendations(actor, mine)
+    return mine
+  }
   const isHr = actor.role === "hr"
   // For a manager only their own 1:1s count; HR looks at every conversation.
   const scope = isHr ? "TRUE" : "m.recipient_type = 'manager' AND m.recipient_id = $1"
@@ -1323,6 +1339,7 @@ export async function getRecommendations(actor: SessionUser): Promise<Recommenda
       daysSinceLast: r.days_since,
       suggestedType: type,
       suggestedLabel: GUIDES[type].label,
+      action: "start",
     })
 
   for (const r of rows) {
@@ -1374,4 +1391,49 @@ async function notifyRecommendations(actor: SessionUser, recs: Recommendation[])
       ])
     }
   })
+}
+
+/** Employee: nudges about their own conversations (self only, nothing about others). */
+async function getEmployeeRecommendations(actor: SessionUser): Promise<Recommendation[]> {
+  const [me] = await query<{ tenure: number; days_mgr: number | null; upcoming_mgr: string; last_career: number | null; overdue: string; unrated: string; unrated_id: string | null; overdue_meeting: string | null; invite_id: string | null; invite_label: MeetingType | null }>(
+    `SELECT (current_date - u.created_at::date) AS tenure,
+            (current_date - (SELECT max(meeting_date) FROM meetings WHERE employee_id = u.id AND recipient_type = 'manager' AND status = 'completed')) AS days_mgr,
+            (SELECT count(*) FROM meetings WHERE employee_id = u.id AND recipient_type = 'manager' AND status IN ('pending','proposed','confirmed')) AS upcoming_mgr,
+            (current_date - (SELECT max(meeting_date) FROM meetings WHERE employee_id = u.id AND status = 'completed' AND meeting_type = 'career')) AS last_career,
+            (SELECT count(*) FROM action_items WHERE owner_id = u.id AND status = 'open' AND due_date < current_date) AS overdue,
+            (SELECT a.meeting_id FROM action_items a WHERE a.owner_id = u.id AND a.status = 'open' AND a.due_date < current_date ORDER BY a.due_date LIMIT 1) AS overdue_meeting,
+            (SELECT count(*) FROM meetings m WHERE m.employee_id = u.id AND m.status = 'completed' AND NOT m.off_record
+               AND NOT EXISTS (SELECT 1 FROM conversation_pulse p WHERE p.meeting_id = m.id AND p.respondent_id = u.id)) AS unrated,
+            (SELECT m.id FROM meetings m WHERE m.employee_id = u.id AND m.status = 'completed' AND NOT m.off_record
+               AND NOT EXISTS (SELECT 1 FROM conversation_pulse p WHERE p.meeting_id = m.id AND p.respondent_id = u.id)
+             ORDER BY m.meeting_date DESC LIMIT 1) AS unrated_id,
+            (SELECT m.id FROM meetings m WHERE m.employee_id = u.id AND m.status = 'pending' AND m.initiator <> 'employee' ORDER BY m.meeting_date LIMIT 1) AS invite_id,
+            (SELECT m.meeting_type FROM meetings m WHERE m.employee_id = u.id AND m.status = 'pending' AND m.initiator <> 'employee' ORDER BY m.meeting_date LIMIT 1) AS invite_label
+       FROM users u WHERE u.id = $1`,
+    [actor.id],
+  )
+  const recs: Recommendation[] = []
+  const base = { personId: actor.id, name: actor.name, initials: actor.initials, department: null, daysSinceLast: me.days_mgr }
+  const add = (priority: Recommendation["priority"], reason: string, type: MeetingType, extra: Partial<Recommendation>) =>
+    recs.push({ ...base, priority, reason, suggestedType: type, suggestedLabel: GUIDES[type].label, action: "request", ...extra })
+
+  if (me.invite_id) {
+    add("high", `Танд "${GUIDES[me.invite_label ?? "general"].label}" уулзалтын урилга ирсэн. Хариу өгнө үү.`, me.invite_label ?? "general", { action: "open", meetingId: me.invite_id })
+  }
+  if (actor.managerId && Number(me.upcoming_mgr) === 0) {
+    const careerDue = me.tenure > 180 && (me.last_career === null || me.last_career > 180)
+    if (me.days_mgr === null && me.tenure >= 14) add("high", "Удирдлагатайгаа нэг ч 1:1 хийгээгүй байна. Ярилцах цаг товлоорой.", "general", { recipient: "manager" })
+    else if (me.days_mgr !== null && me.days_mgr >= 45) add("high", `Удирдлагатайгаа ${me.days_mgr} хоног 1:1 хийгээгүй байна.`, careerDue ? "career" : "general", { recipient: "manager" })
+    else if (me.days_mgr !== null && me.days_mgr >= 30) add("medium", `Удирдлагатайгаа ${me.days_mgr} хоног 1:1 хийгээгүй байна.`, careerDue ? "career" : "general", { recipient: "manager" })
+    else if (careerDue) add("low", "Сүүлийн 6 сард карьерын яриа хийгээгүй. Хөгжлийн зорилгоо ярилцаарай.", "career", { recipient: "manager" })
+  }
+  if (!actor.managerId) add("medium", "Танд шууд удирдлага бүртгэгдээгүй. Асуух зүйл байвал HR-тай ярилцаарай.", "support", { recipient: "hr" })
+  if (Number(me.overdue) > 0 && me.overdue_meeting) {
+    add("medium", `${me.overdue} тохиролцсон ажлын хугацаа хэтэрсэн.`, "general", { action: "open", meetingId: me.overdue_meeting })
+  }
+  if (Number(me.unrated) > 0 && me.unrated_id) {
+    add("low", `${me.unrated} уулзалтад үнэлгээ өгөөгүй байна. "Халамж" badge-д од цуглуулаарай.`, "general", { action: "open", meetingId: me.unrated_id })
+  }
+  recs.sort((a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority])
+  return recs
 }
