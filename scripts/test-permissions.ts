@@ -290,6 +290,17 @@ async function main() {
     assert.ok(Array.isArray(await svc.listAudit(hr)))
   })
 
+  await test("Badge: 3 badge, од бүр 1/3/5/10/20 алхамд нээгдэнэ", async () => {
+    const { badges, totalStars } = await svc.getMyBadges(employee)
+    assert.deepEqual(badges.map((b) => b.key), ["hello", "rhythm", "care"])
+    for (const b of badges) {
+      assert.ok(b.stars >= 0 && b.stars <= 5)
+      assert.equal(b.stars, [1, 3, 5, 10, 20].filter((s) => b.count >= s).length)
+    }
+    assert.equal(totalStars, badges.reduce((n, b) => n + b.stars, 0))
+    assert.ok(badges[2].count >= 1, "pulse өгсөн тул Халамж badge дор хаяж 1")
+  })
+
   console.log(`\nБүгд амжилттай: ${passed} тест`)
 }
 

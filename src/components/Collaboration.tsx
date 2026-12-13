@@ -443,6 +443,8 @@ export function GrowthPage({ onNotify, onError }: { onNotify: OnNotify; onError:
         </div>
       </section>
 
+      <BadgeShelf />
+
       <section className="insight-card">
         <div className="insight-head">
           <h3>Миний дүгнэлт</h3>
@@ -699,5 +701,66 @@ export function AuditLog() {
         <Lock size={13} /> Агуулга биш, зөвхөн үйлдэл бүртгэгдэнэ.
       </p>
     </div>
+  )
+}
+
+// ---------- badges: collect up to 5 stars on each ----------
+
+type BadgeData = { key: "hello" | "rhythm" | "care"; title: string; description: string; unit: string; count: number; stars: number; next: number | null }
+
+export function StarRow({ value, size = 18 }: { value: number; size?: number }) {
+  return (
+    <span className="star-row" aria-label={`5-аас ${value} од`}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <svg key={n} width={size} height={size} viewBox="0 0 24 24" className={n <= value ? "on" : ""} aria-hidden="true">
+          <path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" />
+        </svg>
+      ))}
+    </span>
+  )
+}
+
+export function BadgeShelf({ refreshKey }: { refreshKey?: string }) {
+  const [data, setData] = useState<{ badges: BadgeData[]; totalStars: number } | null>(null)
+  useEffect(() => {
+    api<{ badges: BadgeData[]; totalStars: number }>("/api/me/badges")
+      .then(setData)
+      .catch(() => setData(null))
+  }, [refreshKey])
+  if (!data) return null
+  return (
+    <section className="badge-section">
+      <div className="section-heading">
+        <div>
+          <span className="mini-label">BADGE ЦУГЛУУЛГА</span>
+          <h2>
+            Миний badge <em>{data.totalStars} / 15 ★</em>
+          </h2>
+        </div>
+      </div>
+      <div className="badge-grid">
+        {data.badges.map((b) => (
+          <article key={b.key} className={`badge-card badge-${b.key} ${b.stars === 0 ? "locked" : ""} ${b.stars === 5 ? "complete" : ""}`}>
+            <div className="badge-art">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/badges/${b.key}.png`} alt="" width={120} height={120} />
+            </div>
+            <div className="badge-body">
+              <h3>{b.title}</h3>
+              <StarRow value={b.stars} />
+              <p>{b.description}</p>
+              <div className="badge-progress" aria-hidden="true">
+                <span style={{ width: `${b.next ? Math.min(100, (b.count / b.next) * 100) : 100}%` }} />
+              </div>
+              <small>
+                {b.next
+                  ? `${b.count} ${b.unit} · дараагийн од хүртэл ${b.next - b.count}`
+                  : `${b.count} ${b.unit} · 5 од бүрэн цуглуулсан! 🎉`}
+              </small>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
   )
 }

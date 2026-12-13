@@ -1217,3 +1217,38 @@ export async function saveMyReview(actor: SessionUser, input: unknown) {
   )
   return getMySummary(actor)
 }
+
+// ---------- badges: three collectable badges, five stars each ----------
+
+const STAR_STEPS = [1, 3, 5, 10, 20]
+
+export type Badge = {
+  key: "hello" | "rhythm" | "care"
+  title: string
+  description: string
+  unit: string
+  count: number
+  stars: number
+  next: number | null
+}
+
+export async function getMyBadges(actor: SessionUser): Promise<{ badges: Badge[]; totalStars: number }> {
+  const [row] = await query<{ meetings: string; actions: string; pulses: string }>(
+    `SELECT
+       (SELECT count(*) FROM meetings
+         WHERE status = 'completed' AND (employee_id = $1 OR recipient_id = $1)) AS meetings,
+       (SELECT count(*) FROM action_items WHERE owner_id = $1 AND status = 'done') AS actions,
+       (SELECT count(*) FROM conversation_pulse WHERE respondent_id = $1) AS pulses`,
+    [actor.id],
+  )
+  const make = (key: Badge["key"], title: string, description: string, unit: string, count: number): Badge => {
+    const stars = STAR_STEPS.filter((s) => count >= s).length
+    return { key, title, description, unit, count, stars, next: STAR_STEPS.find((s) => count < s) ?? null }
+  }
+  const badges = [
+    make("hello", "Нээлттэй яриа", "Дууссан 1:1 уулзалт бүр од ойртуулна.", "уулзалт", Number(row.meetings)),
+    make("rhythm", "Тогтмол хэмнэл", "Тохиролцсон ажлаа биелүүлэх тусам од нэмэгдэнэ.", "тохиролцоо", Number(row.actions)),
+    make("care", "Халамж", "Уулзалтын дараа үнэлгээ өгч, санал хуваалцсанд.", "үнэлгээ", Number(row.pulses)),
+  ]
+  return { badges, totalStars: badges.reduce((n, b) => n + b.stars, 0) }
+}

@@ -740,3 +740,28 @@ textarea:focus, input:focus, select:focus { border-color: var(--green-500); box-
   .header, .mobile-nav, .page-title button, .insight-card textarea, .insight-card .primary-button, .small-icon { display: none !important; }
   body { background: #fff !important; }
 }
+
+/* ---------- badges & star rating ---------- */
+.star-row { display: inline-flex; gap: 3px; }
+.star-row svg { fill: rgba(110, 122, 200, 0.18); stroke: rgba(110, 122, 200, 0.35); stroke-width: 1; transition: transform 0.2s; }
+.star-row svg.on { fill: #ffc93c; stroke: #e0a400; filter: drop-shadow(0 1px 2px rgba(224, 164, 0, 0.35)); }
+.badge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.badge-card { display: flex; gap: 14px; align-items: center; padding: 16px; border-radius: var(--radius); background: var(--glass, #fff); border: 1px solid var(--glass-edge, var(--line)); box-shadow: var(--shadow); }
+.badge-art { flex: none; width: 92px; height: 92px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #fff 0%, #fff7d6 70%); border: 3px solid #ffe08a; overflow: hidden; }
+.badge-art img { width: 108px; height: 108px; object-fit: cover; margin-top: 6px; }
+.badge-body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.badge-body h3 { font-size: 16px; }
+.badge-body p { font-size: 12.5px; color: var(--muted); line-height: 1.35; }
+.badge-body small { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.badge-progress { height: 6px; border-radius: 99px; background: rgba(110, 122, 200, 0.15); overflow: hidden; }
+.badge-progress span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #ffd34d, #ffb020); }
+.badge-card.locked .badge-art { filter: grayscale(1); opacity: 0.55; border-color: var(--line); }
+.badge-card.complete { border-color: #ffd34d; box-shadow: 0 0 0 2px rgba(255, 201, 60, 0.35), var(--shadow); }
+.badge-care .badge-art { border-color: #e4b8f5; }
+.badge-rhythm .badge-art { border-color: #c9d0ff; }
+.pulse-stars { display: flex; gap: 6px; }
+.pulse-stars button { border: 0; background: none; padding: 2px; cursor: pointer; }
+.pulse-stars button svg { width: 34px; height: 34px; fill: rgba(110, 122, 200, 0.15); stroke: rgba(110, 122, 200, 0.4); stroke-width: 1; transition: transform 0.15s; }
+.pulse-stars button.on svg { fill: #ffc93c; stroke: #e0a400; }
+.pulse-stars button:hover svg { transform: scale(1.12); }
+.pulse-hint { font-size: 12.5px; color: var(--muted); min-height: 18px; }

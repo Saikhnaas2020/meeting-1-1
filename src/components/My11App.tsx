@@ -57,6 +57,7 @@ import {
 import {
   AgendaAdd,
   AuditLog,
+  BadgeShelf,
   GrowthPage,
   MeetingBrief,
   OffRecordToggle,
@@ -192,6 +193,11 @@ export default function My11App({
   )
 
   const firstName = user.name.split(". ").pop() ?? user.name
+  // Badges change when a meeting completes, a pulse is given or an action is done.
+  const badgeKey = meetings
+    .map((m) => `${m.id}:${m.status}:${m.pulseSubmitted}:${m.followUps.filter((f) => f.done).length}`)
+    .join("|")
+  const badges = <BadgeShelf refreshKey={`${viewAs}|${badgeKey}`} />
 
   return (
     <div className="app-shell">
@@ -209,6 +215,7 @@ export default function My11App({
         {role === "employee" ? (
           page === "home" ? (
             <EmployeeHome
+              badges={badges}
               firstName={firstName}
               meetings={meetings.filter((m) => m.isMine)}
               busyId={busyId}
@@ -229,6 +236,7 @@ export default function My11App({
           <InsightsPage onStart={setStartRequest} audit={<AuditLog />} />
         ) : (
           <ManagerHome
+            badges={badges}
             firstName={firstName}
             meetings={meetings.filter((m) => !m.isMine)}
             view={role === "hr" ? "hr" : "manager"}
@@ -455,6 +463,7 @@ function MobileNav({ role, page, onPage }: { role: SessionUser["role"]; page: Pa
 }
 
 function EmployeeHome({
+  badges,
   firstName,
   meetings,
   busyId,
@@ -464,6 +473,7 @@ function EmployeeHome({
   onConfirm,
   onReschedule,
 }: {
+  badges: React.ReactNode
   firstName: string
   meetings: Meeting[]
   busyId: string | null
@@ -511,6 +521,8 @@ function EmployeeHome({
           </div>
         </div>
       </section>
+
+      {badges}
 
       {invites.length > 0 && (
         <section className="next-section">
@@ -752,6 +764,7 @@ function HrMetrics() {
 }
 
 function ManagerHome({
+  badges,
   firstName,
   meetings,
   view,
@@ -761,6 +774,7 @@ function ManagerHome({
   onReschedule,
   onStart,
 }: {
+  badges: React.ReactNode
   firstName: string
   meetings: Meeting[]
   view: "manager" | "hr"
@@ -792,6 +806,7 @@ function ManagerHome({
           </button>
         </div>
       </section>
+      {badges}
       <section className="manager-section">
         <div className="section-heading">
           <div>
@@ -1502,22 +1517,33 @@ function PulseForm({
       setSaving(false)
     }
   }
-  const Scale = ({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) => (
-    <div className="pulse-scale" role="radiogroup" aria-label={label}>
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button key={n} role="radio" aria-checked={value === n} className={value === n ? "selected" : ""} onClick={() => onChange(n)}>
-          {n}
-        </button>
-      ))}
-    </div>
+  const HINTS = ["", "Огт үр дүнгүй", "Бага зэрэг", "Дунд зэрэг", "Үр дүнтэй", "Маш үр дүнтэй"]
+  const Scale = ({ value, onChange, label, hints }: { value: number; onChange: (n: number) => void; label: string; hints?: string[] }) => (
+    <>
+      <div className="pulse-stars" role="radiogroup" aria-label={label}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} role="radio" aria-checked={value === n} aria-label={`${n} од`} className={n <= value ? "on" : ""} onClick={() => onChange(n)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" />
+            </svg>
+          </button>
+        ))}
+      </div>
+      <p className="pulse-hint">{value ? (hints ?? HINTS)[value] : "Одоор үнэлнэ үү"}</p>
+    </>
   )
   return (
     <div className="pulse-card">
       <span className="mini-label">CONVERSATION PULSE · НУУЦ</span>
-      <h3>Энэ уулзалт танд хэр үр дүнтэй байв?</h3>
-      <Scale value={rating} onChange={setRating} label="Үр дүн 1-5" />
+      <h3>Ажлын явц, уулзалтын үр дүнг үнэлнэ үү</h3>
+      <Scale value={rating} onChange={setRating} label="Үр дүн 1-5 од" />
       <h3>{heardQuestion}</h3>
-      <Scale value={heard} onChange={setHeard} label="Сонсогдсон 1-5" />
+      <Scale
+        value={heard}
+        onChange={setHeard}
+        label="Сонсогдсон 1-5 од"
+        hints={["", "Огт үгүй", "Бага зэрэг", "Хэсэгчлэн", "Тийм", "Бүрэн сонссон"]}
+      />
       <textarea
         id={`pulse-${meeting.id}`}
         value={feedback}
@@ -1529,7 +1555,7 @@ function PulseForm({
         {saving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Үнэлгээ илгээх
       </button>
       <p className="recipient-privacy">
-        <Lock size={13} /> Нөгөө тал таны үнэлгээг харахгүй. HR зөвхөн 5+ хариултын нэгтгэсэн дүнг харна.
+        <Lock size={13} /> Нөгөө тал таны үнэлгээг харахгүй. Үнэлгээ бүр "Халамж" badge-д од ойртуулна.
       </p>
     </div>
   )
