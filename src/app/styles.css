@@ -793,3 +793,5 @@ textarea:focus, input:focus, select:focus { border-color: var(--green-500); box-
 @media (max-width: 760px) {
   .bell-menu { position: fixed; left: 12px; right: 12px; top: 68px; width: auto; }
 }
+.rec-badge { flex: none; white-space: nowrap; }
+.rec-head h3 { overflow-wrap: anywhere; }

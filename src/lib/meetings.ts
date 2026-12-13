@@ -1356,16 +1356,22 @@ export async function getRecommendations(actor: SessionUser): Promise<Recommenda
 
 /** One notification per person per recipient per 7 days, for high and medium items only. */
 async function notifyRecommendations(actor: SessionUser, recs: Recommendation[]) {
-  for (const r of recs.filter((x) => x.priority !== "low")) {
-    const prefix = `Санал: ${r.name} —`
-    const recent = await query(
-      "SELECT 1 FROM notifications WHERE user_id = $1 AND message LIKE $2 AND created_at > now() - interval '7 days' LIMIT 1",
-      [actor.id, `${prefix}%`],
-    )
-    if (recent[0]) continue
-    await query("INSERT INTO notifications (user_id, message) VALUES ($1, $2)", [
-      actor.id,
-      `${prefix} ${r.reason} ${r.suggestedLabel} уулзалт товлохыг санал болгож байна.`,
-    ])
-  }
+  const due = recs.filter((x) => x.priority !== "low")
+  if (!due.length) return
+  // A per-user lock makes concurrent page loads wait, so the 7-day check cannot race.
+  await tx(async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`rec-notify:${actor.id}`])
+    for (const r of due) {
+      const prefix = `Санал: ${r.name} —`
+      const { rows } = await c.query(
+        "SELECT 1 FROM notifications WHERE user_id = $1 AND message LIKE $2 AND created_at > now() - interval '7 days' LIMIT 1",
+        [actor.id, `${prefix}%`],
+      )
+      if (rows[0]) continue
+      await c.query("INSERT INTO notifications (user_id, message) VALUES ($1, $2)", [
+        actor.id,
+        `${prefix} ${r.reason} ${r.suggestedLabel} уулзалт товлохыг санал болгож байна.`,
+      ])
+    }
+  })
 }
