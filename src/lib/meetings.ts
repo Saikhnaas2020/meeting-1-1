@@ -1295,8 +1295,13 @@ type RecRow = {
   last_career: number | null
   last_onboarding: number | null
   last_stay: number | null
+  last_perf: number | null
+  days_mgr: number | null
   overdue: string
 }
+
+/** Probation: the first 90 days after joining. */
+const PROBATION_DAYS = 90
 
 const PRIORITY_ORDER = { high: 0, medium: 1, low: 2 } as const
 
@@ -1319,6 +1324,8 @@ export async function getRecommendations(actor: SessionUser): Promise<Recommenda
             (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'career')) AS last_career,
             (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'onboarding')) AS last_onboarding,
             (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'stay_interview')) AS last_stay,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'performance')) AS last_perf,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.recipient_type = 'manager')) AS days_mgr,
             (SELECT count(*) FROM action_items a WHERE a.owner_id = u.id AND a.status = 'open' AND a.due_date < current_date) AS overdue
        FROM users u
        LEFT JOIN meetings m ON m.employee_id = u.id AND (${scope})
@@ -1354,15 +1361,29 @@ export async function getRecommendations(actor: SessionUser): Promise<Recommenda
           continue
         }
       }
+      const inProbation = r.role === "employee" && r.manager_id && r.tenure <= PROBATION_DAYS + 10
+      if (inProbation && (r.days_mgr === null || r.days_mgr >= 30) && r.tenure >= 21) {
+        push(r, "medium", `Туршилтын хугацааны уулзалтаа хийгээгүй байна (ажилд орсны ${r.tenure} дэх хоног, менежертэйгээ ${r.days_mgr === null ? "уулзаагүй" : `${r.days_mgr} хоног уулзаагүй`}).`, "onboarding")
+        continue
+      }
       if (days === null && r.tenure >= 30) push(r, "high", "Нэг ч 1:1 ярилцлага хийгээгүй байна.", careerDue ? "career" : "wellbeing")
       else if (days !== null && days >= 90) push(r, "high", `${days} хоног ямар ч 1:1 хийгээгүй.`, careerDue ? "career" : "wellbeing")
       else if (days !== null && days >= 60) push(r, "medium", `${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "wellbeing")
       else if (r.role === "employee" && !r.manager_id) push(r, "medium", "Шууд удирдлага бүртгэгдээгүй ажилтан.", "support")
+      else if (r.role === "employee" && r.tenure > PROBATION_DAYS && (r.last_perf === null || r.last_perf > 180))
+        push(r, "low", "Feedback үнэлгээний уулзалтаа хийгээгүй байна (сүүлийн 6 сард).", "performance")
       else if (r.tenure > 365 && r.last_stay === null) push(r, "low", "Жил гаруй ажилласан ч stay interview хийгээгүй.", "stay_interview")
     } else {
+      if (r.tenure <= PROBATION_DAYS + 10 && r.tenure >= 7 && (days === null || days >= 21)) {
+        if (r.tenure >= 80) push(r, "high", `Туршилтын хугацааны дүгнэлтийн уулзалтаа хийгээгүй байна (ажилд орсны ${r.tenure} дэх хоног).`, "performance")
+        else push(r, "high", `Туршилтын хугацааны уулзалтаа хийгээгүй байна (ажилд орсны ${r.tenure} дэх хоног${days === null ? "" : `, сүүлд ${days} хоногийн өмнө`}).`, "general")
+        continue
+      }
       if (days === null && r.tenure >= 14) push(r, "high", "Тантай нэг ч 1:1 хийгээгүй байна.", "general")
       else if (days !== null && days >= 60) push(r, "high", `Тантай ${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "general")
       else if (days !== null && days >= 30) push(r, "medium", `Тантай ${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "general")
+      else if (r.tenure > PROBATION_DAYS && (r.last_perf === null || r.last_perf > 90))
+        push(r, "medium", `Feedback үнэлгээний уулзалтаа хийгээгүй байна (${r.last_perf === null ? "одоогоор хийгээгүй" : `сүүлд ${r.last_perf} хоногийн өмнө`}).`, "performance")
       else if (Number(r.overdue) > 0) push(r, "low", `${r.overdue} тохиролцсон ажлын хугацаа хэтэрсэн.`, "general")
     }
   }
@@ -1395,11 +1416,12 @@ async function notifyRecommendations(actor: SessionUser, recs: Recommendation[])
 
 /** Employee: nudges about their own conversations (self only, nothing about others). */
 async function getEmployeeRecommendations(actor: SessionUser): Promise<Recommendation[]> {
-  const [me] = await query<{ tenure: number; days_mgr: number | null; upcoming_mgr: string; last_career: number | null; overdue: string; unrated: string; unrated_id: string | null; overdue_meeting: string | null; invite_id: string | null; invite_label: MeetingType | null }>(
+  const [me] = await query<{ last_perf: number | null; tenure: number; days_mgr: number | null; upcoming_mgr: string; last_career: number | null; overdue: string; unrated: string; unrated_id: string | null; overdue_meeting: string | null; invite_id: string | null; invite_label: MeetingType | null }>(
     `SELECT (current_date - u.created_at::date) AS tenure,
             (current_date - (SELECT max(meeting_date) FROM meetings WHERE employee_id = u.id AND recipient_type = 'manager' AND status = 'completed')) AS days_mgr,
             (SELECT count(*) FROM meetings WHERE employee_id = u.id AND recipient_type = 'manager' AND status IN ('pending','proposed','confirmed')) AS upcoming_mgr,
             (current_date - (SELECT max(meeting_date) FROM meetings WHERE employee_id = u.id AND status = 'completed' AND meeting_type = 'career')) AS last_career,
+            (current_date - (SELECT max(meeting_date) FROM meetings WHERE employee_id = u.id AND recipient_type = 'manager' AND status = 'completed' AND meeting_type = 'performance')) AS last_perf,
             (SELECT count(*) FROM action_items WHERE owner_id = u.id AND status = 'open' AND due_date < current_date) AS overdue,
             (SELECT a.meeting_id FROM action_items a WHERE a.owner_id = u.id AND a.status = 'open' AND a.due_date < current_date ORDER BY a.due_date LIMIT 1) AS overdue_meeting,
             (SELECT count(*) FROM meetings m WHERE m.employee_id = u.id AND m.status = 'completed' AND NOT m.off_record
@@ -1422,9 +1444,13 @@ async function getEmployeeRecommendations(actor: SessionUser): Promise<Recommend
   }
   if (actor.managerId && Number(me.upcoming_mgr) === 0) {
     const careerDue = me.tenure > 180 && (me.last_career === null || me.last_career > 180)
-    if (me.days_mgr === null && me.tenure >= 14) add("high", "Удирдлагатайгаа нэг ч 1:1 хийгээгүй байна. Ярилцах цаг товлоорой.", "general", { recipient: "manager" })
+    if (me.tenure <= PROBATION_DAYS + 10 && me.tenure >= 7 && (me.days_mgr === null || me.days_mgr >= 21))
+      add("high", `Туршилтын хугацааны уулзалтаа хийгээгүй байна (ажилд орсны ${me.tenure} дэх хоног). Удирдлагатайгаа уулзаарай.`, me.tenure >= 80 ? "performance" : "general", { recipient: "manager" })
+    else if (me.days_mgr === null && me.tenure >= 14) add("high", "Удирдлагатайгаа нэг ч 1:1 хийгээгүй байна. Ярилцах цаг товлоорой.", "general", { recipient: "manager" })
     else if (me.days_mgr !== null && me.days_mgr >= 45) add("high", `Удирдлагатайгаа ${me.days_mgr} хоног 1:1 хийгээгүй байна.`, careerDue ? "career" : "general", { recipient: "manager" })
     else if (me.days_mgr !== null && me.days_mgr >= 30) add("medium", `Удирдлагатайгаа ${me.days_mgr} хоног 1:1 хийгээгүй байна.`, careerDue ? "career" : "general", { recipient: "manager" })
+    else if (me.tenure > PROBATION_DAYS && (me.last_perf === null || me.last_perf > 90))
+      add("medium", "Feedback үнэлгээний уулзалтаа хийгээгүй байна. Ажлын явцаа удирдлагатайгаа ярилцаарай.", "performance", { recipient: "manager" })
     else if (careerDue) add("low", "Сүүлийн 6 сард карьерын яриа хийгээгүй. Хөгжлийн зорилгоо ярилцаарай.", "career", { recipient: "manager" })
   }
   if (!actor.managerId) add("medium", "Танд шууд удирдлага бүртгэгдээгүй. Асуух зүйл байвал HR-тай ярилцаарай.", "support", { recipient: "hr" })

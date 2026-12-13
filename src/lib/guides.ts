@@ -284,7 +284,7 @@ export const GUIDES: Record<MeetingType, Guide> = {
 }
 
 export const MANAGER_TYPES: MeetingType[] = ["general", "career", "performance", "wellbeing", "recognition", "stay_interview"]
-export const HR_TYPES: MeetingType[] = ["career", "onboarding", "retention", "stay_interview", "wellbeing", "support"]
+export const HR_TYPES: MeetingType[] = ["career", "onboarding", "performance", "retention", "stay_interview", "wellbeing", "support"]
 export const ALL_TYPES = Object.keys(GUIDES) as MeetingType[]
 
 /** Employee requests pick topics; map the first meaningful topic to a guide. */
