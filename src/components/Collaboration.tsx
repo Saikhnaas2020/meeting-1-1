@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { GUIDES, SCHEDULES } from "@/lib/guides"
+import { GUIDES, SCHEDULES, type MeetingType } from "@/lib/guides"
 import type { Meeting, SessionUser } from "@/lib/types"
 import { api, formatDate } from "./shared"
 import { previousMeetings } from "./Conversations"
@@ -762,5 +762,180 @@ export function BadgeShelf({ refreshKey }: { refreshKey?: string }) {
         ))}
       </div>
     </section>
+  )
+}
+
+// ---------- recommendations: who to meet next ----------
+
+type Rec = {
+  personId: string
+  name: string
+  initials: string
+  department: string | null
+  priority: "high" | "medium" | "low"
+  reason: string
+  daysSinceLast: number | null
+  suggestedType: string
+  suggestedLabel: string
+}
+
+const PRIORITY_LABEL = { high: "Яаралтай", medium: "Анхаарах", low: "Санал" } as const
+
+export function RecommendationList({
+  role,
+  refreshKey,
+  onStart,
+}: {
+  role: "manager" | "hr"
+  refreshKey?: string
+  onStart: (r: { personId: string; type: MeetingType }) => void
+}) {
+  const [recs, setRecs] = useState<Rec[] | null>(null)
+  const [showAll, setShowAll] = useState(false)
+  useEffect(() => {
+    api<{ recommendations: Rec[] }>("/api/recommendations")
+      .then((d) => {
+        setRecs(d.recommendations)
+        window.dispatchEvent(new Event("my11:notifications"))
+      })
+      .catch(() => setRecs([]))
+  }, [refreshKey])
+  if (!recs) return null
+  const list = showAll ? recs : recs.slice(0, 4)
+  return (
+    <section className="manager-section rec-section">
+      <div className="section-heading">
+        <div>
+          <span className="mini-label">САНАЛ БОЛГОХ</span>
+          <h2>
+            Уулзах цаг болсон <em>{recs.length}</em>
+          </h2>
+        </div>
+        {recs.length > 4 && (
+          <button className="text-button" onClick={() => setShowAll(!showAll)}>
+            {showAll ? "Хураах" : `Бүгдийг харах (${recs.length})`}
+          </button>
+        )}
+      </div>
+      {recs.length === 0 ? (
+        <div className="empty-state">
+          <span>
+            <CheckCircle2 size={22} />
+          </span>
+          <div>
+            <h3>{role === "hr" ? "Бүх ажилтан хэмнэлтэй байна" : "Таны баг тогтмол ярилцаж байна"}</h3>
+            <p>Удаан уулзаагүй хүн гарвал энд санал болгож, мэдэгдэл илгээнэ.</p>
+          </div>
+        </div>
+      ) : (
+        <div className="rec-grid">
+          {list.map((r) => (
+            <article key={r.personId} className={`rec-card rec-${r.priority}`}>
+              <div className="rec-head">
+                <span className="avatar avatar-md" aria-hidden="true">
+                  {r.initials}
+                </span>
+                <div>
+                  <h3>{r.name}</h3>
+                  <small>{r.department ?? "—"}</small>
+                </div>
+                <span className="rec-badge">{PRIORITY_LABEL[r.priority]}</span>
+              </div>
+              <p>{r.reason}</p>
+              <button className="primary-button small" onClick={() => onStart({ personId: r.personId, type: r.suggestedType as MeetingType })}>
+                <Clock3 size={15} /> {r.suggestedLabel} товлох
+              </button>
+            </article>
+          ))}
+        </div>
+      )}
+      <p className="recipient-privacy">
+        <ShieldCheck size={13} /> Санал нь зөвхөн уулзалтын огноо, тоонд тулгуурлана. Тэмдэглэл, үнэлгээ ашиглахгүй.
+      </p>
+    </section>
+  )
+}
+
+// ---------- notification bell ----------
+
+type Note = { id: string; message: string; meeting_id: string | null; read_at: string | null; created_at: string }
+
+function ago(iso: string) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
+  if (mins < 1) return "дөнгөж сая"
+  if (mins < 60) return `${mins} мин өмнө`
+  const h = Math.round(mins / 60)
+  if (h < 24) return `${h} цагийн өмнө`
+  return `${Math.round(h / 24)} өдрийн өмнө`
+}
+
+export function NotificationBell({ onOpenMeeting }: { onOpenMeeting: (id: string) => void }) {
+  const [notes, setNotes] = useState<Note[]>([])
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    const load = () =>
+      api<{ notifications: Note[] }>("/api/notifications")
+        .then((d) => setNotes(d.notifications))
+        .catch(() => undefined)
+    load()
+    const t = window.setInterval(load, 60_000)
+    window.addEventListener("my11:notifications", load)
+    return () => {
+      window.clearInterval(t)
+      window.removeEventListener("my11:notifications", load)
+    }
+  }, [])
+  const unread = notes.filter((n) => !n.read_at).length
+  const toggle = async () => {
+    const next = !open
+    setOpen(next)
+    if (next && unread) {
+      await api("/api/notifications", "POST").catch(() => undefined)
+      window.setTimeout(() => window.dispatchEvent(new Event("my11:notifications")), 1500)
+    }
+  }
+  return (
+    <div className="bell">
+      <button
+        className="icon-button bell-button"
+        onClick={toggle}
+        aria-label={`Мэдэгдэл${unread ? `, ${unread} уншаагүй` : ""}`}
+        aria-expanded={open}
+      >
+        <BellIcon />
+        {unread > 0 && <span className="bell-count">{unread > 9 ? "9+" : unread}</span>}
+      </button>
+      {open && (
+        <div className="bell-menu">
+          <p className="mini-label">МЭДЭГДЭЛ</p>
+          {notes.length === 0 ? (
+            <p className="muted-line">Мэдэгдэл алга.</p>
+          ) : (
+            notes.map((n) => (
+              <button
+                key={n.id}
+                className={`bell-item ${n.read_at ? "" : "unread"} ${n.message.startsWith("Санал:") ? "rec" : ""}`}
+                onClick={() => {
+                  if (n.meeting_id) onOpenMeeting(n.meeting_id)
+                  setOpen(false)
+                }}
+              >
+                <span>{n.message}</span>
+                <small>{ago(n.created_at)}</small>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function BellIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
   )
 }

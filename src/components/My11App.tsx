@@ -58,6 +58,8 @@ import {
   AgendaAdd,
   AuditLog,
   BadgeShelf,
+  NotificationBell,
+  RecommendationList,
   GrowthPage,
   MeetingBrief,
   OffRecordToggle,
@@ -198,6 +200,10 @@ export default function My11App({
     .map((m) => `${m.id}:${m.status}:${m.pulseSubmitted}:${m.followUps.filter((f) => f.done).length}`)
     .join("|")
   const badges = <BadgeShelf refreshKey={`${viewAs}|${badgeKey}`} />
+  const recommendations =
+    role === "employee" ? null : (
+      <RecommendationList role={role === "hr" ? "hr" : "manager"} refreshKey={badgeKey} onStart={setStartRequest} />
+    )
 
   return (
     <div className="app-shell">
@@ -210,6 +216,7 @@ export default function My11App({
         viewAs={viewAs}
         onSwitch={switchView}
         onPrivacy={() => setPrivacyOpen(true)}
+        onOpenMeeting={(id) => setSelectedId(id)}
       />
       <main id="main-content" className="main">
         {role === "employee" ? (
@@ -237,6 +244,7 @@ export default function My11App({
         ) : (
           <ManagerHome
             badges={badges}
+            recommendations={recommendations}
             firstName={firstName}
             meetings={meetings.filter((m) => !m.isMine)}
             view={role === "hr" ? "hr" : "manager"}
@@ -330,6 +338,7 @@ function Header({
   viewAs,
   onSwitch,
   onPrivacy,
+  onOpenMeeting,
 }: {
   user: SessionUser
   role: SessionUser["role"]
@@ -339,6 +348,7 @@ function Header({
   viewAs: "staff" | "employee"
   onSwitch: (v: "staff" | "employee") => void
   onPrivacy: () => void
+  onOpenMeeting: (id: string) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
@@ -395,6 +405,7 @@ function Header({
         </nav>
       )}
       <div className="header-actions">
+        <NotificationBell onOpenMeeting={onOpenMeeting} />
         <div className="role-switcher">
           <button className="role-trigger" onClick={() => setMenuOpen(!menuOpen)} aria-expanded={menuOpen}>
             <span className="role-indicator" />
@@ -765,6 +776,7 @@ function HrMetrics() {
 
 function ManagerHome({
   badges,
+  recommendations,
   firstName,
   meetings,
   view,
@@ -775,6 +787,7 @@ function ManagerHome({
   onStart,
 }: {
   badges: React.ReactNode
+  recommendations: React.ReactNode
   firstName: string
   meetings: Meeting[]
   view: "manager" | "hr"
@@ -806,6 +819,7 @@ function ManagerHome({
           </button>
         </div>
       </section>
+      {recommendations}
       {badges}
       <section className="manager-section">
         <div className="section-heading">

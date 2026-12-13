@@ -1252,3 +1252,120 @@ export async function getMyBadges(actor: SessionUser): Promise<{ badges: Badge[]
   ]
   return { badges, totalStars: badges.reduce((n, b) => n + b.stars, 0) }
 }
+
+// ---------- recommendations: who is overdue for a conversation ----------
+// Manager: own direct reports, manager channel only. HR: every non-HR colleague, any channel.
+// Built from dates and counts only. Never from notes or ratings.
+
+export type Recommendation = {
+  personId: string
+  name: string
+  initials: string
+  department: string | null
+  priority: "high" | "medium" | "low"
+  reason: string
+  daysSinceLast: number | null
+  suggestedType: MeetingType
+  suggestedLabel: string
+}
+
+type RecRow = {
+  id: string
+  name: string
+  initials: string
+  department: string | null
+  role: string
+  manager_id: string | null
+  tenure: number
+  last_met: string | null
+  days_since: number | null
+  upcoming: string
+  last_career: number | null
+  last_onboarding: number | null
+  last_stay: number | null
+  overdue: string
+}
+
+const PRIORITY_ORDER = { high: 0, medium: 1, low: 2 } as const
+
+export async function getRecommendations(actor: SessionUser): Promise<Recommendation[]> {
+  if (actor.role === "employee") throw new AppError(403, "Санал болголтыг удирдлага, HR харна.")
+  const isHr = actor.role === "hr"
+  // For a manager only their own 1:1s count; HR looks at every conversation.
+  const scope = isHr ? "TRUE" : "m.recipient_type = 'manager' AND m.recipient_id = $1"
+  const who = isHr ? "u.role <> 'hr' AND u.id <> $1 AND u.email NOT LIKE '%@my11.demo'" : "u.manager_id = $1"
+  const rows = await query<RecRow>(
+    `SELECT u.id, u.name, u.initials, u.department, u.role, u.manager_id,
+            (current_date - u.created_at::date) AS tenure,
+            to_char(max(m.meeting_date) FILTER (WHERE m.status = 'completed'), 'YYYY-MM-DD') AS last_met,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed')) AS days_since,
+            count(m.id) FILTER (WHERE m.status IN ('pending', 'proposed', 'confirmed')) AS upcoming,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'career')) AS last_career,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'onboarding')) AS last_onboarding,
+            (current_date - max(m.meeting_date) FILTER (WHERE m.status = 'completed' AND m.meeting_type = 'stay_interview')) AS last_stay,
+            (SELECT count(*) FROM action_items a WHERE a.owner_id = u.id AND a.status = 'open' AND a.due_date < current_date) AS overdue
+       FROM users u
+       LEFT JOIN meetings m ON m.employee_id = u.id AND (${scope})
+      WHERE ${who}
+      GROUP BY u.id`,
+    [actor.id],
+  )
+
+  const recs: Recommendation[] = []
+  const push = (r: RecRow, priority: Recommendation["priority"], reason: string, type: MeetingType) =>
+    recs.push({
+      personId: r.id,
+      name: r.name,
+      initials: r.initials,
+      department: r.department,
+      priority,
+      reason,
+      daysSinceLast: r.days_since,
+      suggestedType: type,
+      suggestedLabel: GUIDES[type].label,
+    })
+
+  for (const r of rows) {
+    if (Number(r.upcoming) > 0) continue // already scheduled
+    const days = r.days_since
+    const careerDue = r.last_career === null || r.last_career > 180
+    if (isHr) {
+      if (r.tenure <= 100 && (r.last_onboarding === null || r.last_onboarding > 30)) {
+        const step = r.tenure >= 85 ? 90 : r.tenure >= 55 ? 60 : 30
+        if (r.tenure >= step - 5) {
+          push(r, "high", `Ажилд орсны ${step} хоногийн onboarding шалгах цэг болжээ.`, "onboarding")
+          continue
+        }
+      }
+      if (days === null && r.tenure >= 30) push(r, "high", "Нэг ч 1:1 ярилцлага хийгээгүй байна.", careerDue ? "career" : "wellbeing")
+      else if (days !== null && days >= 90) push(r, "high", `${days} хоног ямар ч 1:1 хийгээгүй.`, careerDue ? "career" : "wellbeing")
+      else if (days !== null && days >= 60) push(r, "medium", `${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "wellbeing")
+      else if (r.role === "employee" && !r.manager_id) push(r, "medium", "Шууд удирдлага бүртгэгдээгүй ажилтан.", "support")
+      else if (r.tenure > 365 && r.last_stay === null) push(r, "low", "Жил гаруй ажилласан ч stay interview хийгээгүй.", "stay_interview")
+    } else {
+      if (days === null && r.tenure >= 14) push(r, "high", "Тантай нэг ч 1:1 хийгээгүй байна.", "general")
+      else if (days !== null && days >= 60) push(r, "high", `Тантай ${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "general")
+      else if (days !== null && days >= 30) push(r, "medium", `Тантай ${days} хоног 1:1 хийгээгүй.`, careerDue ? "career" : "general")
+      else if (Number(r.overdue) > 0) push(r, "low", `${r.overdue} тохиролцсон ажлын хугацаа хэтэрсэн.`, "general")
+    }
+  }
+  recs.sort((a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority] || (b.daysSinceLast ?? 9999) - (a.daysSinceLast ?? 9999))
+  await notifyRecommendations(actor, recs)
+  return recs
+}
+
+/** One notification per person per recipient per 7 days, for high and medium items only. */
+async function notifyRecommendations(actor: SessionUser, recs: Recommendation[]) {
+  for (const r of recs.filter((x) => x.priority !== "low")) {
+    const prefix = `Санал: ${r.name} —`
+    const recent = await query(
+      "SELECT 1 FROM notifications WHERE user_id = $1 AND message LIKE $2 AND created_at > now() - interval '7 days' LIMIT 1",
+      [actor.id, `${prefix}%`],
+    )
+    if (recent[0]) continue
+    await query("INSERT INTO notifications (user_id, message) VALUES ($1, $2)", [
+      actor.id,
+      `${prefix} ${r.reason} ${r.suggestedLabel} уулзалт товлохыг санал болгож байна.`,
+    ])
+  }
+}

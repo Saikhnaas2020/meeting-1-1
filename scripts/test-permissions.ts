@@ -301,6 +301,20 @@ async function main() {
     assert.ok(badges[2].count >= 1, "pulse өгсөн тул Халамж badge дор хаяж 1")
   })
 
+  await test("Санал болголт: менежерт зөвхөн өөрийн баг; мэдэгдэл 7 хоногт нэг л удаа", async () => {
+    const employee2 = await user("employee2@my11.demo")
+    await query("UPDATE users SET created_at = now() - interval '40 days' WHERE id = $1", [employee2.id])
+    await query("DELETE FROM meetings WHERE employee_id = $1 AND status IN ('pending','proposed','confirmed')", [employee2.id])
+    await query("DELETE FROM notifications WHERE user_id = $1 AND message LIKE 'Санал:%'", [manager.id])
+    const recs = await svc.getRecommendations(manager)
+    assert.ok(recs.some((r) => r.personId === employee2.id), "удаан уулзаагүй багийн гишүүн санал болгогдоно")
+    assert.ok(!recs.some((r) => r.personId === otherEmployee.id), "өөр багийн ажилтан орохгүй")
+    await svc.getRecommendations(manager)
+    const notes = await query<{ n: string }>("SELECT count(*) AS n FROM notifications WHERE user_id = $1 AND message LIKE $2", [manager.id, `Санал: ${employee2.name} —%`])
+    assert.equal(Number(notes[0].n), 1, "давхар мэдэгдэл үүсэхгүй")
+    await expectError(svc.getRecommendations(employee), 403)
+  })
+
   console.log(`\nБүгд амжилттай: ${passed} тест`)
 }
 
