@@ -248,8 +248,8 @@ export default function My11App({
           )
         ) : page === "team" && role === "manager" ? (
           <TeamPage onStart={setStartRequest} />
-        ) : page === "insights" && role === "hr" ? (
-          <InsightsPage onStart={setStartRequest} audit={<AuditLog />} />
+        ) : page === "insights" ? (
+          <InsightsPage view={role === "hr" ? "hr" : "manager"} recommendations={recommendations} onStart={setStartRequest} audit={role === "hr" ? <AuditLog /> : undefined} />
         ) : (
           <ManagerHome
             badges={badges}
@@ -402,15 +402,14 @@ function Header({
           <button className={page === "home" ? "active" : ""} onClick={() => onPage("home")}>
             Нүүр
           </button>
-          {role === "manager" ? (
+          {role === "manager" && (
             <button className={page === "team" ? "active" : ""} onClick={() => onPage("team")}>
               Миний баг
             </button>
-          ) : (
-            <button className={page === "insights" ? "active" : ""} onClick={() => onPage("insights")}>
-              Дүгнэлт
-            </button>
           )}
+          <button className={page === "insights" ? "active" : ""} onClick={() => onPage("insights")}>
+            Дүгнэлт
+          </button>
         </nav>
       )}
       <div className="header-actions">
@@ -466,7 +465,7 @@ function MobileNav({ role, page, onPage }: { role: SessionUser["role"]; page: Pa
         ? { page: "team", label: "Миний баг", icon: <UsersRound size={21} /> }
         : { page: "insights", label: "Дүгнэлт", icon: <BarChart3 size={21} /> }
   return (
-    <nav className="mobile-nav" aria-label="Үндсэн цэс" style={role === "employee" ? { gridTemplateColumns: "1fr 1fr 1fr" } : undefined}>
+    <nav className="mobile-nav" aria-label="Үндсэн цэс" style={role !== "hr" ? { gridTemplateColumns: "1fr 1fr 1fr" } : undefined}>
       <button className={page === "home" ? "active" : ""} onClick={() => onPage("home")}>
         <Home size={21} /> <span>Нүүр</span>
       </button>
@@ -476,6 +475,11 @@ function MobileNav({ role, page, onPage }: { role: SessionUser["role"]; page: Pa
       {role === "employee" && (
         <button className={page === "growth" ? "active" : ""} onClick={() => onPage("growth")}>
           <BookmarkPlus size={21} /> <span>Хөгжил</span>
+        </button>
+      )}
+      {role === "manager" && (
+        <button className={page === "insights" ? "active" : ""} onClick={() => onPage("insights")}>
+          <BarChart3 size={21} /> <span>Дүгнэлт</span>
         </button>
       )}
     </nav>

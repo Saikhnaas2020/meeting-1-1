@@ -766,20 +766,36 @@ type PersonInsight = {
   review: { reviewedAt: string; comment: string | null } | null
 }
 
-export function InsightsPage({ onStart, audit }: { onStart: (r: StartRequest) => void; audit?: React.ReactNode }) {
+export function InsightsPage({
+  view = "hr",
+  onStart,
+  audit,
+  recommendations,
+}: {
+  view?: "hr" | "manager"
+  onStart: (r: StartRequest) => void
+  audit?: React.ReactNode
+  recommendations?: React.ReactNode
+}) {
   const [tab, setTab] = useState<"dept" | "people" | "audit">("dept")
+  const isHr = view === "hr"
   return (
     <div className="content page-enter">
       <section className="page-title">
-        <span className="mini-label">HR ДҮГНЭЛТ</span>
+        <span className="mini-label">{isHr ? "HR ДҮГНЭЛТ" : "БАГИЙН ДҮГНЭЛТ"}</span>
         <h1>
           Ярилцлагын <span className="outline-text">дүгнэлт</span>
         </h1>
-        <p>Хэлтэс болон ажилтан бүрийн 1:1 хэмнэл, тохиролцооны биелэлт, үр өгөөж.</p>
+        <p>
+          {isHr
+            ? "Хэлтэс болон ажилтан бүрийн 1:1 хэмнэл, тохиролцооны биелэлт, үр өгөөж."
+            : "Таны баг болон гишүүн бүртэй хийсэн 1:1-ийн хэмнэл, тохиролцооны биелэлт, үр өгөөж."}
+        </p>
       </section>
+      {recommendations}
       <div className="segmented" role="tablist">
         <button role="tab" aria-selected={tab === "dept"} className={tab === "dept" ? "active" : ""} onClick={() => setTab("dept")}>
-          Хэлтсээр
+          {isHr ? "Хэлтсээр" : "Багаар"}
         </button>
         <button role="tab" aria-selected={tab === "people"} className={tab === "people" ? "active" : ""} onClick={() => setTab("people")}>
           Хувь хүнээр
@@ -790,10 +806,10 @@ export function InsightsPage({ onStart, audit }: { onStart: (r: StartRequest) =>
           </button>
         )}
       </div>
-      {tab === "dept" ? <DepartmentInsights /> : tab === "people" ? <PeopleInsights onStart={onStart} /> : audit}
+      {tab === "dept" ? <DepartmentInsights /> : tab === "people" ? <PeopleInsights onStart={onStart} isHr={isHr} /> : audit}
       <p className="recipient-privacy">
         <Lock size={14} /> Дүгнэлт зөвхөн уулзалтын төрөл, төлөв, сэдэв, тохиролцооны тоонд тулгуурлана. Хувийн тэмдэглэл,
-        үнэлгээний сэтгэгдэл ашиглагдахгүй.
+        үнэлгээний сэтгэгдэл ашиглагдахгүй.{!isHr && " Зөвхөн таны өөрөө хийсэн 1:1 тооцогдоно. Ажилтны HR-тай хийсэн яриа харагдахгүй."}
       </p>
     </div>
   )
@@ -905,7 +921,7 @@ function DepartmentInsights() {
   )
 }
 
-function PeopleInsights({ onStart }: { onStart: (r: StartRequest) => void }) {
+function PeopleInsights({ onStart, isHr = true }: { onStart: (r: StartRequest) => void; isHr?: boolean }) {
   const { people, error } = usePeople()
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState<string | null>(null)
@@ -1008,7 +1024,7 @@ function PeopleInsights({ onStart }: { onStart: (r: StartRequest) => void }) {
                 <small>АЖИЛТАН УРЬДЧИЛАН ХАРСАН · {formatDate(String(insight.review.reviewedAt).slice(0, 10))}</small>
                 {insight.review.comment ? <p>“{insight.review.comment}”</p> : <p>Тайлбар нэмээгүй.</p>}
               </div>
-            ) : (
+            ) : !isHr ? null : (
               <p className="muted-line">
                 <Lock size={15} /> Ажилтан өөрийн дүгнэлтийг хараахан хараагүй байна.
               </p>

@@ -991,8 +991,16 @@ type DeptRow = {
 }
 
 export async function getDepartmentInsights(actor: SessionUser) {
-  if (actor.role !== "hr") throw new AppError(403, "Дүгнэлтийг зөвхөн HR харна.")
-  const emp = `SELECT id, COALESCE(NULLIF(department, ''), 'Тодорхойгүй') AS department FROM users WHERE role <> 'hr' AND email NOT LIKE '%@my11.demo'`
+  if (actor.role === "employee") throw new AppError(403, "Дүгнэлтийг удирдлага, HR харна.")
+  // HR: every department (demo users excluded). Manager: their own team as one group, and only
+  // the 1:1s they held themselves (HR conversations of their people stay invisible to them).
+  const isHr = actor.role === "hr"
+  const params = isHr ? [] : [actor.id]
+  const sc = (a: string) => (isHr ? "TRUE" : `(${a}.recipient_type = 'manager' AND ${a}.recipient_id = $1)`)
+  const actScope = isHr ? "" : `AND EXISTS (SELECT 1 FROM meetings am WHERE am.id = a.meeting_id AND ${sc("am")})`
+  const emp = isHr
+    ? `SELECT id, COALESCE(NULLIF(department, ''), 'Тодорхойгүй') AS department FROM users WHERE role <> 'hr' AND email NOT LIKE '%@my11.demo'`
+    : `SELECT id, 'Миний баг'::text AS department FROM users WHERE manager_id = $1`
   const rows = await query<DeptRow>(
     `WITH emp AS (${emp})
      SELECT e.department,
@@ -1000,14 +1008,15 @@ export async function getDepartmentInsights(actor: SessionUser) {
             count(DISTINCT m.id) AS meetings,
             count(DISTINCT m.id) FILTER (WHERE m.status = 'completed' AND m.meeting_date > current_date - 90) AS completed_90,
             count(DISTINCT m.employee_id) FILTER (WHERE m.status = 'completed' AND m.meeting_date > current_date - 90) AS covered_90,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open') AS actions_open,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'done') AS actions_done,
-            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open' AND a.due_date < current_date) AS actions_overdue,
-            (SELECT count(*) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_n,
-            (SELECT avg(p.rating) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department) AS pulse_avg,
-            (SELECT avg(p.heard) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department AND p.respondent_id = pm.employee_id) AS heard_avg
-       FROM emp e LEFT JOIN meetings m ON m.employee_id = e.id AND NOT m.off_record
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open' ${actScope}) AS actions_open,
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'done' ${actScope}) AS actions_done,
+            (SELECT count(*) FROM action_items a JOIN emp e2 ON e2.id = a.owner_id WHERE e2.department = e.department AND a.status = 'open' AND a.due_date < current_date ${actScope}) AS actions_overdue,
+            (SELECT count(*) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department AND ${sc("pm")}) AS pulse_n,
+            (SELECT avg(p.rating) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department AND ${sc("pm")}) AS pulse_avg,
+            (SELECT avg(p.heard) FROM conversation_pulse p JOIN meetings pm ON pm.id = p.meeting_id JOIN emp e3 ON e3.id = pm.employee_id WHERE e3.department = e.department AND p.respondent_id = pm.employee_id AND ${sc("pm")}) AS heard_avg
+       FROM emp e LEFT JOIN meetings m ON m.employee_id = e.id AND NOT m.off_record AND ${sc("m")}
       GROUP BY e.department ORDER BY e.department`,
+    params,
   )
   // Manager vs employee rating gap, per meeting where both sides answered.
   const gaps = await query<{ department: string; pairs: string; gap: string | null }>(
@@ -1016,28 +1025,38 @@ export async function getDepartmentInsights(actor: SessionUser) {
        FROM meetings m JOIN emp e ON e.id = m.employee_id
        JOIN conversation_pulse w ON w.meeting_id = m.id AND w.respondent_id = m.employee_id
        JOIN conversation_pulse s ON s.meeting_id = m.id AND s.respondent_id <> m.employee_id
+      WHERE ${sc("m")}
       GROUP BY e.department`,
+    params,
   )
   const types = await query<{ department: string; meeting_type: MeetingType; n: string }>(
     `WITH emp AS (${emp})
-     SELECT e.department, m.meeting_type, count(*) AS n FROM meetings m JOIN emp e ON e.id = m.employee_id GROUP BY 1, 2`,
+     SELECT e.department, m.meeting_type, count(*) AS n FROM meetings m JOIN emp e ON e.id = m.employee_id WHERE ${sc("m")} GROUP BY 1, 2`,
+    params,
   )
   const topics = await query<{ department: string; topic: string; n: string }>(
     `WITH emp AS (${emp})
      SELECT e.department, t.topic, count(*) AS n
        FROM meetings m JOIN emp e ON e.id = m.employee_id, unnest(m.topics || m.agenda) AS t(topic)
-      WHERE NOT m.off_record GROUP BY 1, 2 ORDER BY n DESC`,
+      WHERE NOT m.off_record AND ${sc("m")} GROUP BY 1, 2 ORDER BY n DESC`,
+    params,
   )
   const trend = await query<{ month: string; n: string; avg: string }>(
     `SELECT to_char(date_trunc('month', p.submitted_at), 'YYYY-MM') AS month, count(*) AS n, avg(p.rating) AS avg
        FROM conversation_pulse p JOIN users u ON u.id = p.respondent_id
-      WHERE p.submitted_at > now() - interval '6 months' AND u.email NOT LIKE '%@my11.demo'
+      WHERE p.submitted_at > now() - interval '6 months' AND ${
+        isHr
+          ? "u.email NOT LIKE '%@my11.demo'"
+          : "EXISTS (SELECT 1 FROM meetings pm WHERE pm.id = p.meeting_id AND pm.employee_id = p.respondent_id AND pm.recipient_type = 'manager' AND pm.recipient_id = $1)"
+      }
       GROUP BY 1 ORDER BY 1`,
+    params,
   )
 
   const departments = rows.map((r) => {
     const people = Number(r.people)
-    if (people < MIN_REPORTING) return { department: r.department, people, hidden: true as const }
+    // A manager already knows their own team, so only HR's cross-team view hides small groups.
+    if (isHr && people < MIN_REPORTING) return { department: r.department, people, hidden: true as const }
     const pulseN = Number(r.pulse_n)
     const pulseHidden = pulseN < MIN_REPORTING
     const gapRow = gaps.find((g) => g.department === r.department)
@@ -1068,7 +1087,7 @@ export async function getDepartmentInsights(actor: SessionUser) {
       byType,
       topTopics,
     }
-    return { ...d, summary: summarizeDepartment(d) }
+    return { ...d, summary: summarizeDepartment(d, isHr) }
   })
   return {
     departments,
@@ -1088,7 +1107,7 @@ function summarizeDepartment(d: {
   pulse: { hidden: boolean; avgRating: number | null; gap: number | null }
   byType: { label: string; count: number }[]
   topTopics: string[]
-}) {
+}, forHr = true) {
   const lines: string[] = []
   lines.push(`${d.department}: ${d.people} ажилтнаас сүүлийн 90 хоногт ${d.coverage90}% нь дор хаяж нэг 1:1 уулзалт хийсэн (${d.completed90} уулзалт).`)
   if (d.topTopics.length) lines.push(`Хамгийн олон дурдагдсан сэдэв: ${d.topTopics.join(", ")}.`)
@@ -1097,41 +1116,46 @@ function summarizeDepartment(d: {
   if (total) lines.push(`Тохиролцсон ${total} ажлаас ${d.actionsDone} нь дууссан${d.actionsOverdue ? `, ${d.actionsOverdue} нь хугацаа хэтэрсэн` : ""}.`)
   if (!d.pulse.hidden && d.pulse.avgRating !== null) lines.push(`Уулзалтын үр өгөөжийн дундаж: ${d.pulse.avgRating}/5.`)
   if (d.pulse.gap !== null && Math.abs(d.pulse.gap) >= 0.5) {
-    lines.push(`Менежерүүд уулзалтыг ажилтнуудаас дунджаар ${Math.abs(d.pulse.gap)} оноогоор ${d.pulse.gap > 0 ? "өндөр" : "бага"} үнэлсэн.`)
+    lines.push(`${forHr ? "Менежерүүд" : "Та"} уулзалтыг ажилтнуудаас дунджаар ${Math.abs(d.pulse.gap)} оноогоор ${d.pulse.gap > 0 ? "өндөр" : "бага"} үнэлсэн.`)
   }
   const recs: string[] = []
-  if (d.coverage90 < 70) recs.push("1:1 хамрагдалт бага байна. Удирдлагуудад тогтмол уулзалт товлохыг сануулаарай.")
+  if (d.coverage90 < 70)
+    recs.push(forHr ? "1:1 хамрагдалт бага байна. Удирдлагуудад тогтмол уулзалт товлохыг сануулаарай." : "1:1 хамрагдалт бага байна. Багийн гишүүн бүртэй сард нэгээс доошгүй уулзаарай.")
   if (d.actionsOverdue > 0) recs.push("Хугацаа хэтэрсэн тохиролцоог дараагийн уулзалтаар эргэн харах хэрэгтэй.")
-  if (d.pulse.gap !== null && d.pulse.gap >= 1) recs.push("Менежер, ажилтны үнэлгээний зөрүү их байна. Идэвхтэй сонсох дадлыг дэмжээрэй.")
+  if (d.pulse.gap !== null && d.pulse.gap >= 1)
+    recs.push(forHr ? "Менежер, ажилтны үнэлгээний зөрүү их байна. Идэвхтэй сонсох дадлыг дэмжээрэй." : "Таны болон ажилтны үнэлгээний зөрүү их байна. Илүү их асууж, сонсоорой.")
   if (d.pulse.avgRating !== null && d.pulse.avgRating < 3.5) recs.push("Үр өгөөж доогуур. Ярилцлагын хөтчийг ашиглахыг зөвлөөрэй.")
   return { lines, recommendations: recs }
 }
 
 /** Observations (never decisions) about one person, each traceable to its source meetings. */
-async function buildPersonInsight(personId: string) {
+/** managerId: limit everything to that manager's direct report and the 1:1s they held together. */
+async function buildPersonInsight(personId: string, managerId?: string) {
   const [person] = await query<{ id: string; name: string; initials: string; department: string | null; job_title: string | null; manager_name: string | null; created_at: Date }>(
     `SELECT u.id, u.name, u.initials, u.department, u.job_title, mg.name AS manager_name, u.created_at
        FROM users u LEFT JOIN users mg ON mg.id = u.manager_id
-      WHERE u.id = $1 AND u.role <> 'hr'`,
-    [personId],
+      WHERE u.id = $1 AND u.role <> 'hr' ${managerId ? "AND u.manager_id = $2" : ""}`,
+    managerId ? [personId, managerId] : [personId],
   )
   if (!person) throw new AppError(404, "Ажилтан олдсонгүй.")
+  const own = managerId ? "AND recipient_type = 'manager' AND recipient_id = $2" : ""
   const meetings = await query<{ id: string; meeting_type: MeetingType; status: Status; recipient_type: "manager" | "hr"; initiator: Initiator; date_key: string; topics: string[]; agenda: string[]; off_record: boolean }>(
     `SELECT id, meeting_type, status, recipient_type, initiator, to_char(meeting_date, 'YYYY-MM-DD') AS date_key, topics, agenda, off_record
-       FROM meetings WHERE employee_id = $1 ORDER BY meeting_date DESC`,
-    [personId],
+       FROM meetings WHERE employee_id = $1 ${own} ORDER BY meeting_date DESC`,
+    managerId ? [personId, managerId] : [personId],
   )
   const [actions] = await query<{ open: string; done: string; overdue: string }>(
     `SELECT count(*) FILTER (WHERE status = 'open') AS open,
             count(*) FILTER (WHERE status = 'done') AS done,
             count(*) FILTER (WHERE status = 'open' AND due_date < current_date) AS overdue
-       FROM action_items WHERE owner_id = $1`,
-    [personId],
+       FROM action_items a WHERE owner_id = $1
+        ${managerId ? "AND EXISTS (SELECT 1 FROM meetings am WHERE am.id = a.meeting_id AND am.recipient_type = 'manager' AND am.recipient_id = $2)" : ""}`,
+    managerId ? [personId, managerId] : [personId],
   )
-  const [review] = await query<{ reviewed_at: Date; comment: string | null }>(
-    "SELECT reviewed_at, comment FROM summary_reviews WHERE user_id = $1",
-    [personId],
-  )
+  // The employee's comment on their summary is addressed to HR only.
+  const [review] = managerId
+    ? []
+    : await query<{ reviewed_at: Date; comment: string | null }>("SELECT reviewed_at, comment FROM summary_reviews WHERE user_id = $1", [personId])
 
   const completed = meetings.filter((m) => m.status === "completed")
   const today = todayKey(0)
@@ -1169,6 +1193,11 @@ async function buildPersonInsight(personId: string) {
   if (tenureDays < 100 && !lastOf("onboarding")) suggested.push("onboarding")
   if (!lastCareer || daysBetween(lastCareer, today) > 180) suggested.push("career")
   if (!lastStay && tenureDays > 180) suggested.push("stay_interview")
+  if (managerId) {
+    // A manager may only start manager-channel conversations.
+    for (let i = suggested.length - 1; i >= 0; i--) if (!MANAGER_TYPES.includes(suggested[i])) suggested.splice(i, 1)
+    if (tenureDays < 100 && !suggested.length) suggested.push("general")
+  }
   if (!suggested.length) suggested.push("wellbeing")
 
   return {
@@ -1196,9 +1225,9 @@ async function buildPersonInsight(personId: string) {
 }
 
 export async function getPersonInsight(actor: SessionUser, personId: string) {
-  if (actor.role !== "hr") throw new AppError(403, "Хувь хүний дүгнэлтийг зөвхөн HR харна.")
+  if (actor.role === "employee") throw new AppError(403, "Хувь хүний дүгнэлтийг удирдлага, HR харна.")
   const id = parse(idSchema, personId)
-  return buildPersonInsight(id)
+  return buildPersonInsight(id, actor.role === "manager" ? actor.id : undefined)
 }
 
 /** The employee sees their own summary first and may add a comment HR will see. */

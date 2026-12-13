@@ -231,15 +231,22 @@ async function main() {
     await expectError(svc.listPeople(employee), 403)
   })
 
-  await test("Хэлтэс, хувь хүний дүгнэлт зөвхөн HR-т; тэмдэглэл, сэтгэгдэл орохгүй", async () => {
+  await test("Дүгнэлт: HR бүгдийг, удирдлага зөвхөн өөрийн баг ба өөрийн 1:1; тэмдэглэл, сэтгэгдэл орохгүй", async () => {
     const dept = await svc.getDepartmentInsights(hr)
     assert.ok(dept.departments.length > 0)
     const person = await svc.getPersonInsight(hr, employee.id)
     assert.ok(person.totals.meetings >= 1)
     const dump = JSON.stringify([dept, person])
     assert.ok(!dump.includes(SECRET))
-    await expectError(svc.getDepartmentInsights(manager), 403)
-    await expectError(svc.getPersonInsight(manager, employee.id), 403)
+    // Manager: own team only, only the 1:1s they held; HR conversations and the HR-addressed comment stay hidden.
+    const teamInsight = await svc.getDepartmentInsights(manager)
+    assert.equal(teamInsight.departments.length, 1)
+    const mine = await svc.getPersonInsight(manager, employee.id)
+    assert.equal(mine.totals.withHr, 0, "HR-тай хийсэн уулзалт удирдлагад харагдахгүй")
+    assert.equal(mine.review, null, "HR-д зориулсан тайлбар удирдлагад харагдахгүй")
+    assert.ok(!JSON.stringify([teamInsight, mine]).includes(SECRET))
+    await expectError(svc.getPersonInsight(manager, otherEmployee.id), 404)
+    await expectError(svc.getDepartmentInsights(employee), 403)
     await expectError(svc.getPersonInsight(employee, employee.id), 403)
   })
 
